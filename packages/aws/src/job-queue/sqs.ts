@@ -1,0 +1,78 @@
+import {
+  ChangeMessageVisibilityCommand,
+  DeleteMessageCommand,
+  MessageAttributeValue,
+  ReceiveMessageCommand,
+  SendMessageCommand,
+  SQSClient,
+} from '@aws-sdk/client-sqs';
+import type { JobQueue, QueueMessage } from '../index.js';
+import type { AwsClientConfig } from '../artifact-store/s3.js';
+
+/**
+ * SQS JobQueue. Payloads are JSON. The queue is a standard queue (at-least-
+ * once): the idempotency key travels as a message attribute so consumers can
+ * dedup, and the transactional outbox is what actually guarantees once-only
+ * enqueue. Long polling on receive.
+ */
+export class SqsJobQueue<TPayload> implements JobQueue<TPayload> {
+  private readonly client: SQSClient;
+
+  constructor(
+    private readonly queueUrl: string,
+    config: AwsClientConfig,
+  ) {
+    this.client = new SQSClient({
+      region: config.region,
+      ...(config.endpoint ? { endpoint: config.endpoint } : {}),
+    });
+  }
+
+  async send(payload: TPayload, idempotencyKey: string): Promise<void> {
+    const attributes: Record<string, MessageAttributeValue> = {
+      idempotency_key: { DataType: 'String', StringValue: idempotencyKey },
+    };
+    await this.client.send(
+      new SendMessageCommand({
+        QueueUrl: this.queueUrl,
+        MessageBody: JSON.stringify(payload),
+        MessageAttributes: attributes,
+        ...(this.queueUrl.endsWith('.fifo')
+          ? { MessageDeduplicationId: idempotencyKey, MessageGroupId: 'restorepoint' }
+          : {}),
+      }),
+    );
+  }
+
+  async receive(maxMessages: number, waitSeconds: number): Promise<QueueMessage<TPayload>[]> {
+    const response = await this.client.send(
+      new ReceiveMessageCommand({
+        QueueUrl: this.queueUrl,
+        MaxNumberOfMessages: Math.min(maxMessages, 10),
+        WaitTimeSeconds: waitSeconds,
+        MessageSystemAttributeNames: ['ApproximateReceiveCount'],
+      }),
+    );
+    return (response.Messages ?? []).map((message) => ({
+      receiptHandle: message.ReceiptHandle ?? '',
+      payload: JSON.parse(message.Body ?? 'null') as TPayload,
+      approximateReceiveCount: Number(message.Attributes?.ApproximateReceiveCount ?? '1'),
+    }));
+  }
+
+  async changeVisibility(receiptHandle: string, delayMs: number): Promise<void> {
+    await this.client.send(
+      new ChangeMessageVisibilityCommand({
+        QueueUrl: this.queueUrl,
+        ReceiptHandle: receiptHandle,
+        VisibilityTimeout: Math.max(0, Math.min(43_200, Math.round(delayMs / 1000))),
+      }),
+    );
+  }
+
+  async delete(receiptHandle: string): Promise<void> {
+    await this.client.send(
+      new DeleteMessageCommand({ QueueUrl: this.queueUrl, ReceiptHandle: receiptHandle }),
+    );
+  }
+}

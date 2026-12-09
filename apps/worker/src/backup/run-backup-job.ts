@@ -1,0 +1,283 @@
+import { setInterval as setIntervalTimer, clearInterval as clearIntervalTimer } from 'node:timers';
+import { Client } from 'pg';
+import type { PrismaClient, Prisma } from '@restorepoint/database';
+import { writeAuditEvent } from '@restorepoint/database';
+import type { Env } from '@restorepoint/config';
+import type { ArtifactStore, JobQueue, QueueMessage, SecretStore } from '@restorepoint/aws';
+import { classifyFailure, retryBackoffMs, type FailureCategory } from './failures.js';
+import { pgDumpMajorVersion, streamPgDump } from './pgdump.js';
+import type { BackupRequestedMessage } from '../aws.js';
+
+export interface BackupWorkerDeps {
+  prisma: PrismaClient;
+  artifactStore: ArtifactStore;
+  secretStore: SecretStore;
+  backupQueue: JobQueue<BackupRequestedMessage>;
+  env: Env;
+  log: (event: string, fields: Record<string, unknown>) => void;
+}
+
+export interface PreflightResult {
+  engineVersion: string;
+  sizeEstimateBytes: number;
+}
+
+export type RunOutcome =
+  'not-claimed' | 'completed' | 'retry-scheduled' | 'failed-permanent' | 'failed-exhausted';
+
+/**
+ * Pre-flight: fetch credentials into memory, prove connectivity, capture the
+ * engine version and a size estimate. No credentials touch the platform
+ * database or logs - only the Secrets Manager ARN is stored, at registration.
+ */
+export async function preflight(
+  deps: BackupWorkerDeps,
+  instance: {
+    id: string;
+    host: string;
+    port: number;
+    databaseName: string;
+    username: string;
+    sslMode: string;
+    credentialSecretRef: string;
+  },
+): Promise<PreflightResult> {
+  const password = await deps.secretStore.getDatabaseCredentials(instance.credentialSecretRef);
+  const client = new Client({
+    host: instance.host,
+    port: instance.port,
+    user: instance.username,
+    password,
+    database: instance.databaseName,
+    ssl: instance.sslMode === 'disable' ? false : { rejectUnauthorized: false },
+    connectionTimeoutMillis: 10_000,
+  });
+  try {
+    await client.connect();
+    await client.query('SELECT 1');
+    const version = await client.query('SHOW server_version');
+    const size = await client.query<{ size: string }>(
+      'SELECT pg_database_size(current_database()) AS size',
+    );
+    const engineVersion = String(version.rows[0]?.server_version ?? 'unknown');
+    // pg_dump refuses to run against a newer server major version; catch that
+    // here so the failure is attributed to tooling, not the source.
+    const serverMajor = Number(engineVersion.split('.')[0]);
+    const dumpMajor = await pgDumpMajorVersion(deps.env.PG_DUMP_BIN);
+    if (Number.isFinite(serverMajor) && dumpMajor < serverMajor) {
+      const error = new Error(
+        `pg_dump ${dumpMajor} cannot dump server ${engineVersion}; install a matching major version`,
+      );
+      error.name = 'PgDumpVersionMismatch';
+      throw error;
+    }
+    return { engineVersion, sizeEstimateBytes: Number(size.rows[0]?.size ?? 0) };
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
+function startHeartbeat(deps: BackupWorkerDeps, jobId: string): () => void {
+  const timer = setIntervalTimer(() => {
+    deps.prisma.backupJob
+      .update({ where: { id: jobId }, data: { heartbeatAt: new Date() } })
+      .catch((error: unknown) => deps.log('heartbeat_failed', { jobId, error: String(error) }));
+  }, deps.env.BACKUP_HEARTBEAT_INTERVAL_MS);
+  timer.unref?.();
+  return () => clearIntervalTimer(timer);
+}
+
+async function markRetry(
+  deps: BackupWorkerDeps,
+  jobId: string,
+  category: FailureCategory,
+  detail: string,
+  backoffMs: number,
+): Promise<void> {
+  await deps.prisma.$transaction(async (tx) => {
+    await tx.backupJob.update({
+      where: { id: jobId },
+      data: { status: 'QUEUED', failureCategory: category, failureDetail: detail },
+    });
+    await writeAuditEvent(tx, {
+      actorType: 'SYSTEM',
+      action: 'BACKUP_RETRY_SCHEDULED',
+      resourceType: 'backup_job',
+      resourceId: jobId,
+      metadata: { category, backoffMs } as Prisma.InputJsonValue,
+    });
+  });
+}
+
+async function markFailed(
+  deps: BackupWorkerDeps,
+  jobId: string,
+  category: FailureCategory,
+  detail: string,
+): Promise<void> {
+  await deps.prisma.$transaction(async (tx) => {
+    await tx.backupJob.update({
+      where: { id: jobId },
+      data: {
+        status: 'FAILED',
+        failureCategory: category,
+        failureDetail: detail,
+        completedAt: new Date(),
+      },
+    });
+    await writeAuditEvent(tx, {
+      actorType: 'SYSTEM',
+      action: 'BACKUP_FAILED',
+      resourceType: 'backup_job',
+      resourceId: jobId,
+      metadata: { category } as Prisma.InputJsonValue,
+    });
+  });
+}
+
+/**
+ * Runs one claimed-or-claimable backup job through the full lifecycle:
+ * claim, pre-flight, streaming pg_dump, multipart upload, artifact commit.
+ * The claim is a conditional QUEUED -> RUNNING transition, so two workers
+ * racing the same message cannot both run it; the loser sees count 0.
+ */
+export async function runBackupJob(
+  deps: BackupWorkerDeps,
+  message: QueueMessage<BackupRequestedMessage>,
+): Promise<RunOutcome> {
+  const jobId = message.payload.backupJobId;
+  const claimed = await deps.prisma.backupJob.updateMany({
+    where: { id: jobId, status: 'QUEUED' },
+    data: {
+      status: 'RUNNING',
+      startedAt: new Date(),
+      heartbeatAt: new Date(),
+      attempt: { increment: 1 },
+    },
+  });
+  if (claimed.count === 0) {
+    // Already claimed or terminal: the message is a duplicate, drop it.
+    await deps.backupQueue.delete(message.receiptHandle);
+    return 'not-claimed';
+  }
+
+  const stopHeartbeat = startHeartbeat(deps, jobId);
+  try {
+    const job = await deps.prisma.backupJob.findUniqueOrThrow({
+      where: { id: jobId },
+      include: { databaseInstance: true },
+    });
+    const instance = job.databaseInstance;
+
+    const pre = await preflight(deps, instance);
+    await deps.prisma.$transaction(async (tx) => {
+      await tx.backupJob.update({ where: { id: jobId }, data: { status: 'UPLOADING' } });
+      await tx.databaseInstance.update({
+        where: { id: instance.id },
+        data: { status: 'ACTIVE', lastConnectionCheckAt: new Date(), lastConnectionError: null },
+      });
+    });
+
+    const key = `org/${job.organisationId}/db/${instance.id}/${job.id}.dump`;
+    deps.log('dump_started', { jobId, key, sizeEstimateBytes: pre.sizeEstimateBytes });
+    const upload = await deps.artifactStore.uploadStream({
+      key,
+      organisationId: job.organisationId,
+      body: streamPgDump(deps.env.PG_DUMP_BIN, {
+        host: instance.host,
+        port: instance.port,
+        username: instance.username,
+        password: await deps.secretStore.getDatabaseCredentials(instance.credentialSecretRef),
+        databaseName: instance.databaseName,
+        sslMode: instance.sslMode,
+      }),
+      kmsKeyArn: deps.env.AWS_DRIVER === 'aws' ? deps.env.BACKUP_KMS_KEY_ARN : undefined,
+    });
+
+    // Artifact commit: artifact row, job status, audit row and the
+    // verification request land in one transaction, so a crash here can only
+    // ever re-drive the whole job (idempotency key), never half-commit it.
+    await deps.prisma.$transaction(async (tx) => {
+      await tx.backupArtifact.create({
+        data: {
+          backupJobId: job.id,
+          s3Bucket: upload.artifact.bucket,
+          s3Key: upload.artifact.key,
+          s3VersionId: upload.artifact.versionId || 'unversioned',
+          kmsKeyId:
+            deps.env.AWS_DRIVER === 'aws'
+              ? (deps.env.BACKUP_KMS_KEY_ARN ?? 'none')
+              : 'local-dev-no-kms',
+          sizeBytes: BigInt(upload.sizeBytes),
+          sha256: upload.sha256,
+          engineVersion: pre.engineVersion,
+          uploadedAt: new Date(),
+        },
+      });
+      await tx.backupJob.update({
+        where: { id: jobId },
+        data: {
+          status: 'VERIFYING',
+          completedAt: new Date(),
+          failureCategory: null,
+          failureDetail: null,
+        },
+      });
+      await tx.outboxEvent.create({
+        data: {
+          organisationId: job.organisationId,
+          eventType: 'VERIFICATION_REQUESTED',
+          payload: { backupJobId: jobId },
+        },
+      });
+      await writeAuditEvent(tx, {
+        actorType: 'SYSTEM',
+        action: 'BACKUP_COMPLETED',
+        resourceType: 'backup_job',
+        resourceId: jobId,
+        metadata: {
+          sizeBytes: upload.sizeBytes,
+          sha256: upload.sha256,
+          engineVersion: pre.engineVersion,
+        } as Prisma.InputJsonValue,
+        organisationId: job.organisationId,
+      });
+    });
+
+    await deps.backupQueue.delete(message.receiptHandle);
+    deps.log('backup_completed', { jobId, sizeBytes: upload.sizeBytes, sha256: upload.sha256 });
+    return 'completed';
+  } catch (error) {
+    const failure = classifyFailure(error);
+    const job = await deps.prisma.backupJob.findUnique({ where: { id: jobId } });
+    const attempt = job?.attempt ?? 1;
+    if (!failure.retryable) {
+      await markFailed(deps, jobId, failure.category, failure.detail);
+      await deps.backupQueue.delete(message.receiptHandle);
+      deps.log('backup_failed_permanent', { jobId, category: failure.category });
+      return 'failed-permanent';
+    }
+    if (attempt >= (job?.maxAttempts ?? 3)) {
+      await markFailed(deps, jobId, failure.category, failure.detail);
+      await deps.backupQueue.delete(message.receiptHandle);
+      deps.log('backup_failed_exhausted', { jobId, category: failure.category, attempt });
+      return 'failed-exhausted';
+    }
+    const backoff = retryBackoffMs(deps.env.BACKUP_RETRY_BASE_MS, attempt);
+    await markRetry(deps, jobId, failure.category, failure.detail, backoff);
+    // The message stays on the queue and becomes visible again after the
+    // backoff window; re-claiming increments the attempt counter.
+    if (deps.backupQueue.changeVisibility) {
+      await deps.backupQueue.changeVisibility(message.receiptHandle, backoff);
+    }
+    deps.log('backup_retry_scheduled', {
+      jobId,
+      category: failure.category,
+      attempt,
+      backoffMs: backoff,
+    });
+    return 'retry-scheduled';
+  } finally {
+    stopHeartbeat();
+  }
+}

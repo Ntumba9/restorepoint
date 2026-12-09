@@ -8,7 +8,7 @@
  * pass/fail summary.
  */
 import EmbeddedPostgres from 'embedded-postgres';
-import { readFileSync, rmSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
 
@@ -39,7 +39,7 @@ async function main(): Promise<void> {
     await admin.connect();
 
     // 1. Migrations run clean from an empty database.
-    for (const file of ['0001_init.sql', '0002_rls.sql']) {
+    for (const file of readdirSync(MIGRATIONS).sort()) {
       const sql = readFileSync(join(MIGRATIONS, file), 'utf8');
       await admin.query(sql);
       check(`migration ${file} applies clean`, true);

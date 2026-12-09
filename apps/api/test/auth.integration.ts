@@ -9,7 +9,7 @@
  * Run with: npx tsx apps/api/test/auth.integration.ts
  */
 import EmbeddedPostgres from 'embedded-postgres';
-import { readFileSync, rmSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
 
@@ -31,16 +31,16 @@ async function main(): Promise<void> {
   const databaseUrl = `postgresql://restorepoint:restorepoint@localhost:${PORT}/postgres`;
   const admin = new Client({ connectionString: databaseUrl });
   await admin.connect();
-  for (const file of ['0001_init.sql', '0002_rls.sql']) {
-    await admin.query(
-      readFileSync(join(ROOT, 'packages/database/prisma/migrations', file), 'utf8'),
-    );
+  const migrationsDir = join(ROOT, 'packages/database/prisma/migrations');
+  for (const file of readdirSync(migrationsDir).sort()) {
+    await admin.query(readFileSync(join(migrationsDir, file), 'utf8'));
   }
 
   // Boot the compiled API against the embedded database.
   process.env.DATABASE_URL = databaseUrl;
   process.env.JWT_SECRET = 'integration-test-secret-integration-test-secret';
   process.env.API_PORT = String(API_PORT);
+  process.env.AWS_DRIVER = 'fake';
   const { spawn } = await import('node:child_process');
   const api = spawn('node', [join(ROOT, 'apps/api/dist/main.js')], {
     env: { ...process.env },

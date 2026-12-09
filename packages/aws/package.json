@@ -11,5 +11,11 @@
   "devDependencies": {
     "@restorepoint/types": "*",
     "typescript": "^5.5.4"
+  },
+  "dependencies": {
+    "@aws-sdk/client-kms": "^3.1187.0",
+    "@aws-sdk/client-s3": "^3.1187.0",
+    "@aws-sdk/client-secrets-manager": "^3.1187.0",
+    "@aws-sdk/client-sqs": "^3.1187.0"
   }
 }

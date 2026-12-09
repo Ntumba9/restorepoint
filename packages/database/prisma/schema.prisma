@@ -74,6 +74,7 @@ model Organisation {
   backupJobs BackupJob[]
   restoreJobs RestoreJob[]
   auditEvents AuditEvent[]
+  outboxEvents OutboxEvent[]
   @@map("organisations")
 }
 
@@ -282,4 +283,17 @@ model RefreshToken {
 
   @@index([userId])
   @@map("refresh_tokens")
+}
+
+model OutboxEvent {
+  id String @db.Uuid           @id @default(uuid())
+  organisationId String @db.Uuid @map("organisation_id")
+  eventType     String            @map("event_type") // BACKUP_REQUESTED | VERIFICATION_REQUESTED
+  payload       Json
+  publishedAt DateTime? @map("published_at") // null until the dispatcher has sent it to SQS
+  createdAt DateTime         @default(now()) @map("created_at")
+  organisation   Organisation    @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+
+  @@index([publishedAt, createdAt])
+  @@map("outbox_events")
 }

@@ -31,6 +31,21 @@ const envSchema = z.object({
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
 
   WORKER_ROLE: z.enum(['backup', 'verification', 'restore']).optional(),
+
+  // 'aws' uses real AWS endpoints (or LocalStack when AWS_ENDPOINT_URL is
+  // set); 'fake' uses the in-memory implementations for dev and tests.
+  AWS_DRIVER: z.enum(['aws', 'fake']).default('aws'),
+  // Path to the pg_dump binary. Must match the source server's major version;
+  // the pre-flight check enforces this and fails the job when it does not.
+  PG_DUMP_BIN: z.string().default('pg_dump'),
+  // Heartbeat cadence while a job runs; a job with no heartbeat for
+  // BACKUP_STALE_AFTER_MS is treated as crashed and re-driven.
+  BACKUP_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().positive().default(30_000),
+  BACKUP_STALE_AFTER_MS: z.coerce.number().int().positive().default(90_000),
+  // Retry backoff: base * 2^(attempt-1), capped at 15 minutes, per
+  // docs/backup-lifecycle.md.
+  BACKUP_RETRY_BASE_MS: z.coerce.number().int().positive().default(30_000),
+  OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(2_000),
   WORKER_CONCURRENCY: z.coerce.number().int().positive().default(2),
 
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),

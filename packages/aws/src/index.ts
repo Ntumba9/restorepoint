@@ -47,6 +47,8 @@ export interface JobQueue<TPayload> {
   send(payload: TPayload, idempotencyKey: string): Promise<void>;
   receive(maxMessages: number, waitSeconds: number): Promise<QueueMessage<TPayload>[]>;
   delete(receiptHandle: string): Promise<void>;
+  /** Puts an in-flight message back to invisible for delayMs (retry backoff). */
+  changeVisibility?(receiptHandle: string, delayMs: number): Promise<void>;
 }
 
 export interface QueueMessage<TPayload> {
@@ -67,3 +69,15 @@ export interface KeyManager {
   /** Schedules an organisation's data key for deletion (org teardown flow). */
   scheduleOrgDataKeyDeletion(organisationId: string): Promise<void>;
 }
+
+export { classifyAwsError } from './errors.js';
+export type { FailureKind } from './errors.js';
+export { S3ArtifactStore } from './artifact-store/s3.js';
+export type { AwsClientConfig } from './artifact-store/s3.js';
+export { FakeArtifactStore } from './artifact-store/fake.js';
+export { SqsJobQueue } from './job-queue/sqs.js';
+export { FakeJobQueue } from './job-queue/fake.js';
+export { SecretsManagerSecretStore } from './secret-store/secrets-manager.js';
+export { FakeSecretStore } from './secret-store/fake.js';
+export { KmsKeyManager } from './key-manager/kms.js';
+export { FakeKeyManager } from './key-manager/fake.js';

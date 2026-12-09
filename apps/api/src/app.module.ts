@@ -2,6 +2,9 @@ import { Module } from '@nestjs/common';
 import { LoggerModule } from 'nestjs-pino';
 import { loadEnv } from '@restorepoint/config';
 import { AuthModule } from './auth/auth.module';
+import { AwsModule } from './aws/aws.module';
+import { BackupJobsModule } from './backup-jobs/backup-jobs.module';
+import { DatabaseInstancesModule } from './database-instances/database-instances.module';
 import { HealthModule } from './health/health.module';
 import { OrganisationsModule } from './organisations/organisations.module';
 import { PrismaModule } from './prisma/prisma.module';
@@ -20,7 +23,10 @@ const env = loadEnv(process.env);
       },
     }),
     PrismaModule,
+    AwsModule,
     AuthModule,
+    DatabaseInstancesModule,
+    BackupJobsModule,
     OrganisationsModule,
     HealthModule,
   ],

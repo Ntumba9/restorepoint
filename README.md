@@ -2,7 +2,7 @@
 
 Cloud backup, infrastructure resilience and disaster recovery platform for business-critical databases.
 
-**Status: Phase 3 complete: backend foundations.** Prisma schema and migrations, row-level security, authentication (register/login/rotating refresh, argon2id), organisations with RBAC, append-only audit trail, structured logging. The backup engine, restore engine and dashboard are not built yet. See [docs/roadmap.md](docs/roadmap.md) for the phased plan and the phase acceptance docs ([Phase 1](docs/phase-1-acceptance.md), [Phase 2](docs/phase-2-acceptance.md), [Phase 3](docs/phase-3-acceptance.md)) for what each delivered and how it was verified.
+**Status: Phase 4 complete: the backup engine runs end to end.** Database instance registration with live connection checks, a transactional outbox feeding SQS, and a backup worker that claims jobs, pre-flights the source, streams `pg_dump` through a multipart upload with incremental SHA-256, and commits the artifact in one transaction, with heartbeats, retry/backoff and crash re-drive. Built on the Phase 3 foundations: Prisma schema and migrations, row-level security, authentication (register/login/rotating refresh, argon2id), organisations with RBAC, append-only audit trail, structured logging. The restore engine and dashboard are not built yet. See [docs/roadmap.md](docs/roadmap.md) for the phased plan and the phase acceptance docs ([Phase 1](docs/phase-1-acceptance.md), [Phase 2](docs/phase-2-acceptance.md), [Phase 3](docs/phase-3-acceptance.md), [Phase 4](docs/phase-4-acceptance.md)) for what each delivered and how it was verified.
 
 ## Problem statement
 
@@ -62,6 +62,7 @@ Design documentation:
 | [docs/phase-1-acceptance.md](docs/phase-1-acceptance.md)       | Phase 1 acceptance criteria and status                       |
 | [docs/phase-2-acceptance.md](docs/phase-2-acceptance.md)       | Phase 2 acceptance criteria, verification record and limits  |
 | [docs/phase-3-acceptance.md](docs/phase-3-acceptance.md)       | Phase 3 acceptance criteria, verification record and limits  |
+| [docs/phase-4-acceptance.md](docs/phase-4-acceptance.md)       | Phase 4 acceptance criteria, verification record and limits  |
 | [docs/adr/](docs/adr/)                                         | Architecture Decision Records                                |
 
 ## Technology stack
@@ -124,15 +125,19 @@ The platform database schema is specified in [docs/database-schema.md](docs/data
 ## Running the application
 
 - API: `npm run dev:api` (health endpoint at <http://localhost:3001/v1/health>, reports database status)
-- Worker scaffold: `npm run dev:worker` (requires `WORKER_ROLE=backup|verification|restore`; queue consumption starts in Phase 4)
+- Backup worker: `WORKER_ROLE=backup npm run dev:worker` (runs the outbox dispatcher, queue poller and stale-job sweeper)
 - Web dashboard: Phase 12
 
-API surface in Phase 3:
+API surface so far:
 
 - `POST /v1/auth/register` - creates an organisation and its OWNER user, returns access + refresh tokens
 - `POST /v1/auth/login` - email + password (argon2id), returns tokens
 - `POST /v1/auth/refresh` - rotates the refresh token, returns a new pair
 - `GET /v1/organisations/current` and `/current/members` - bearer token + `x-organisation-id` header, membership-checked per request
+- `POST /v1/database-instances` - register a database; credentials go to the secret store, a live connection check runs, only the secret reference is stored
+- `GET /v1/database-instances` and `/:id` plus `POST /:id/check` - list, read and re-check connectivity
+- `POST /v1/database-instances/:id/backups` - request a backup; honours the `Idempotency-Key` header; one active job per instance
+- `GET /v1/backup-jobs` and `/v1/backup-jobs/:id` - job status, failure category and, once committed, artifact checksum and size
 
 ## Running tests
 
@@ -140,7 +145,7 @@ API surface in Phase 3:
 npm run test:integration
 ```
 
-Two integration suites run against an embedded PostgreSQL (a real Postgres binary with the actual migrations applied, no mocks): RLS isolation and audit append-only (8 checks), and the auth/RBAC flow against a live API (16 checks). A unit-test framework lands with Phase 4. The static gates are `npm run typecheck`, `npm run lint` and `npm run format:check`.
+Four integration suites run against an embedded PostgreSQL (a real Postgres binary with the actual migrations applied, no mocks): RLS isolation and audit append-only (8 checks), the auth/RBAC flow against a live API (16 checks), instance registration and backup intent against a live API with a real second Postgres as the source (22 checks), and the backup engine end to end with a real `pg_dump`, crash re-drive and failure-path coverage (28 checks). The backup suite needs a `pg_dump` matching the embedded server major version (`PG_DUMP_BIN`); without one it skips the dump checks loudly instead of pretending. The static gates are `npm run typecheck`, `npm run lint` and `npm run format:check`.
 
 ## AWS deployment
 
