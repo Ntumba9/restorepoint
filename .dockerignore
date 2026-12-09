@@ -1,0 +1,12 @@
+# Docker build contexts should stay small and secret-free.
+node_modules
+**/node_modules
+**/dist
+**/.next
+.git
+.docker-data
+.env
+.env.*
+!.env.example
+coverage
+*.log

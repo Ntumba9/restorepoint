@@ -1,0 +1,8 @@
+{
+  "name": "@restorepoint/database",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "typecheck": "echo 'no sources yet - Prisma schema lands in Phase 3'"
+  }
+}

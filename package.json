@@ -1,0 +1,35 @@
+{
+  "name": "restorepoint",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cloud backup, infrastructure resilience and disaster recovery platform for business-critical databases",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "predev:api": "npm run build:packages",
+    "dev:api": "npm run dev --workspace apps/api",
+    "predev:worker": "npm run build:packages",
+    "dev:worker": "npm run dev --workspace apps/worker",
+    "build:packages": "npm run build --workspace packages/types --workspace packages/config --workspace packages/aws --if-present",
+    "build": "npm run build:packages && npm run build --workspace apps/api --workspace apps/worker --if-present",
+    "pretypecheck": "npm run build:packages",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "localstack:init": "bash scripts/dev/localstack-init.sh",
+    "seed": "bash scripts/dev/seed.sh"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "eslint": "^9.9.0",
+    "prettier": "^3.3.3",
+    "typescript": "^5.5.4",
+    "typescript-eslint": "^8.0.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

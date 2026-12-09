@@ -67,13 +67,13 @@ Each check is a `VerificationRun` row with a structured JSON report. All three p
 
 ## Retry policy
 
-| Failure | Retried? | Policy |
-| --- | --- | --- |
-| Source unreachable | Yes | Up to 3 attempts, exponential backoff with jitter (1m, 5m, 15m) |
-| Dump error (e.g. permission denied on a table) | No | Permanent; retrying cannot help; surfaced as `DUMP_ERROR` |
-| S3 upload part failure | Yes, inline | Per-part retry with backoff; whole-job retry after exhaustion |
-| Checksum mismatch | No (new backup instead) | A corrupt artifact is not re-verified; policy may auto-trigger a fresh backup |
-| Worker crash / visibility timeout expiry | Yes | SQS re-delivers; claim guard makes re-execution safe; attempt counter bounds it |
+| Failure                                        | Retried?                | Policy                                                                          |
+| ---------------------------------------------- | ----------------------- | ------------------------------------------------------------------------------- |
+| Source unreachable                             | Yes                     | Up to 3 attempts, exponential backoff with jitter (1m, 5m, 15m)                 |
+| Dump error (e.g. permission denied on a table) | No                      | Permanent; retrying cannot help; surfaced as `DUMP_ERROR`                       |
+| S3 upload part failure                         | Yes, inline             | Per-part retry with backoff; whole-job retry after exhaustion                   |
+| Checksum mismatch                              | No (new backup instead) | A corrupt artifact is not re-verified; policy may auto-trigger a fresh backup   |
+| Worker crash / visibility timeout expiry       | Yes                     | SQS re-delivers; claim guard makes re-execution safe; attempt counter bounds it |
 
 Backoff formula: `min(base * 2^(attempt-1), 15m) + random(0, 30s)`.
 
@@ -86,10 +86,10 @@ Backoff formula: `min(base * 2^(attempt-1), 15m) + random(0, 30s)`.
 
 ## Failure simulations (Phase 13) mapped to this lifecycle
 
-| Simulation | Stage exercised | Expected detection | Expected response |
-| --- | --- | --- | --- |
-| Kill worker mid-dump | 4 | Visibility timeout expiry | Re-claim, restart job, abort partial multipart |
-| Database unavailable | 3 | Pre-flight `SELECT 1` fails | Retry with backoff, then `SOURCE_UNREACHABLE` |
-| Corrupted artifact (bytes flipped in S3 via dev bucket) | 6 | Checksum recomputation mismatch | `CHECKSUM_MISMATCH`, quarantine, alert, fresh backup |
-| Expired/missing object (deleted out of band) | 6 | S3 read error during verification | `ARTIFACT_MISSING`, alert — never silently pass |
-| Duplicate schedule fire | 1 | Idempotency key conflict | Single job, second event dropped and logged |
+| Simulation                                              | Stage exercised | Expected detection                | Expected response                                    |
+| ------------------------------------------------------- | --------------- | --------------------------------- | ---------------------------------------------------- |
+| Kill worker mid-dump                                    | 4               | Visibility timeout expiry         | Re-claim, restart job, abort partial multipart       |
+| Database unavailable                                    | 3               | Pre-flight `SELECT 1` fails       | Retry with backoff, then `SOURCE_UNREACHABLE`        |
+| Corrupted artifact (bytes flipped in S3 via dev bucket) | 6               | Checksum recomputation mismatch   | `CHECKSUM_MISMATCH`, quarantine, alert, fresh backup |
+| Expired/missing object (deleted out of band)            | 6               | S3 read error during verification | `ARTIFACT_MISSING`, alert — never silently pass      |
+| Duplicate schedule fire                                 | 1               | Idempotency key conflict          | Single job, second event dropped and logged          |

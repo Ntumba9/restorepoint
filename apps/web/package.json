@@ -1,0 +1,8 @@
+{
+  "name": "@restorepoint/web",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "typecheck": "echo 'no sources yet - dashboard lands in Phase 12'"
+  }
+}

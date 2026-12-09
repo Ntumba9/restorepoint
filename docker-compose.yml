@@ -1,0 +1,46 @@
+# RestorePoint local development environment.
+# Emulates the AWS services the platform uses via LocalStack, plus PostgreSQL
+# for the platform metadata database. This is LOCAL EMULATION ONLY: passing
+# against LocalStack is not evidence of behaviour on real AWS (see
+# docs/terraform-plan.md and docs/threat-model.md).
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: restorepoint-postgres
+    environment:
+      POSTGRES_USER: restorepoint
+      POSTGRES_PASSWORD: restorepoint
+      POSTGRES_DB: restorepoint
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U restorepoint -d restorepoint']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  localstack:
+    image: localstack/localstack:3
+    container_name: restorepoint-localstack
+    environment:
+      SERVICES: s3,sqs,secretsmanager,kms,events,scheduler,logs
+      DEBUG: '0'
+      # Fixed account/region so local ARNs are stable.
+      DEFAULT_REGION: eu-west-1
+    ports:
+      - '4566:4566'
+    volumes:
+      - localstack-data:/var/lib/localstack
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:4566/_localstack/health']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  postgres-data:
+  localstack-data:

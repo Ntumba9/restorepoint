@@ -97,15 +97,15 @@ Environments are separate directories with separate state, not workspaces: the b
 
 Honest expectation, eu-west-1 list prices, dev environment, before any optimisation:
 
-| Resource | Approx. monthly |
-| --- | --- |
-| RDS db.t4g.micro (single-AZ) | ~15-20 USD |
-| ECS Fargate (API 1 small task, workers mostly 0) | ~10-20 USD |
-| ALB | ~18 USD |
-| S3 + requests + a few GB of artifacts | < 5 USD |
-| VPC endpoints (kept set) | ~15 USD |
-| KMS (1 CMK + requests) | ~1-2 USD |
-| CloudWatch logs/alarms (dev volumes) | < 5 USD |
+| Resource                                         | Approx. monthly |
+| ------------------------------------------------ | --------------- |
+| RDS db.t4g.micro (single-AZ)                     | ~15-20 USD      |
+| ECS Fargate (API 1 small task, workers mostly 0) | ~10-20 USD      |
+| ALB                                              | ~18 USD         |
+| S3 + requests + a few GB of artifacts            | < 5 USD         |
+| VPC endpoints (kept set)                         | ~15 USD         |
+| KMS (1 CMK + requests)                           | ~1-2 USD        |
+| CloudWatch logs/alarms (dev volumes)             | < 5 USD         |
 
 Order of magnitude: **~65-90 USD/month for a real dev deployment**, dominated by ALB, NAT alternatives and RDS. The near-zero path is LocalStack-only development (compute and managed services emulated locally), provisioning the real dev environment only for Phase 8/10 validation and tearing it down after. Both paths are documented so the choice is explicit, not accidental.
 

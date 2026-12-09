@@ -54,7 +54,7 @@ The platform itself is stateless apart from its metadata database (RDS PostgreSQ
 
 Cross-cutting: request validation (class-validator), structured logging (pino), rate limiting (per-user and per-IP), global exception filter mapping domain errors to HTTP responses.
 
-**Authorisation model.** Roles per organisation: `OWNER`, `ADMIN`, `OPERATOR`, `VIEWER`. Owners/admins manage members, instances, schedules and policies; operators run backups and restores; viewers read. Restore *approval* (cutover) requires ADMIN or above. Every query is scoped by `organisation_id` from the membership, never from client input.
+**Authorisation model.** Roles per organisation: `OWNER`, `ADMIN`, `OPERATOR`, `VIEWER`. Owners/admins manage members, instances, schedules and policies; operators run backups and restores; viewers read. Restore _approval_ (cutover) requires ADMIN or above. Every query is scoped by `organisation_id` from the membership, never from client input.
 
 ### 4.2 Metadata store (PostgreSQL on RDS)
 
@@ -159,7 +159,7 @@ The spec asked to be challenged where necessary. Decisions below diverge from or
 1. **Redis is omitted from v1.** The stack lists "Redis where genuinely necessary". The two candidate uses — job queues and distributed locking — are covered by SQS (required anyway) and Postgres advisory locks / `FOR UPDATE SKIP LOCKED` (the metadata store is required anyway). Running a third stateful service for marginal benefit violates the "no technology without justification" rule. Rate limiting is in-memory per instance in v1, documented as a limitation for multi-instance API deployments; if horizontal API scaling lands before launch, Redis enters for rate limiting only. See [adr/0002](adr/0002-sqs-standard-queues-with-idempotency.md).
 2. **Logical dumps, not RDS snapshots.** Registered databases may live anywhere (not only RDS), so `pg_dump` custom format is the portable, restorable-anywhere primitive. Snapshots are faster but lock the platform to RDS and to coarse restore granularity. See [adr/0003](adr/0003-logical-dumps-over-rds-snapshots.md).
 3. **No Kubernetes, workers on ECS Fargate.** The spec already leans this way; confirmed in [adr/0005](adr/0005-ecs-fargate-workers.md). Backup/restore workers are bursty, queue-driven workloads — Fargate's scale-from-zero fits, and the operational surface stays small.
-4. **Standard SQS queues, not FIFO.** Idempotency keys in the metadata store provide exactly-once *effect* without FIFO throughput limits. See [adr/0002](adr/0002-sqs-standard-queues-with-idempotency.md).
+4. **Standard SQS queues, not FIFO.** Idempotency keys in the metadata store provide exactly-once _effect_ without FIFO throughput limits. See [adr/0002](adr/0002-sqs-standard-queues-with-idempotency.md).
 5. **Restore cutover is manual in v1.** Automated promotion of a restored database over a production source is dangerous without rehearsal evidence. Restores land in isolation; promotion is a deliberate, approved, logged action. The spec's "controlled restoration procedures" supports this reading.
 6. **One bucket per environment with per-organisation prefixes and KMS data keys**, rather than a bucket per organisation. Bucket quotas (default 1,000 per account) and operational sprawl argue against per-org buckets; isolation is enforced by prefix-scoped IAM and KMS grants. See [adr/0006](adr/0006-per-organisation-kms-data-keys.md).
 

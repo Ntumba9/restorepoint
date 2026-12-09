@@ -28,7 +28,7 @@ Emergency break-glass: an OWNER may self-approve, and that fact is recorded in t
 ### 3. Provisioning the isolated target
 
 - **Dev/LocalStack**: a fresh database on the local Postgres container, named `rp_restore_<job_id>`.
-- **Prod**: a dedicated ephemeral database on a restore-only RDS instance (separate from any production workload), created per job and dropped on completion or after a configurable TTL (default 24 h). Creating a full ephemeral RDS *instance* per restore was rejected: 10-20 minute provisioning inflates RTO measurements with infrastructure noise, and v1 isolation needs are met by per-job databases with generated credentials.
+- **Prod**: a dedicated ephemeral database on a restore-only RDS instance (separate from any production workload), created per job and dropped on completion or after a configurable TTL (default 24 h). Creating a full ephemeral RDS _instance_ per restore was rejected: 10-20 minute provisioning inflates RTO measurements with infrastructure noise, and v1 isolation needs are met by per-job databases with generated credentials.
 
 ### 4. Pre-restore source verification
 
@@ -65,21 +65,21 @@ Any check failure => `FAILED`, category `RESTORE_VERIFICATION_MISMATCH`, target 
 
 ## Failure handling
 
-| Failure | Response |
-| --- | --- |
-| Artifact corrupted since verification | Abort before restore, alert, recommend next-newest verified artifact |
-| Target provisioning failure | Retry with backoff; then `FAILED` (`TARGET_UNAVAILABLE`) |
-| `pg_restore` error mid-way | Job `FAILED` (`RESTORE_ERROR`); target dropped and reprovisioned on retry; partial state never marked usable |
-| Verification mismatch | `FAILED`, target preserved, alert; requires human decision |
-| Duplicate approval / double enqueue | Idempotency key + state-transition guards; second request rejected with current status |
+| Failure                               | Response                                                                                                     |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Artifact corrupted since verification | Abort before restore, alert, recommend next-newest verified artifact                                         |
+| Target provisioning failure           | Retry with backoff; then `FAILED` (`TARGET_UNAVAILABLE`)                                                     |
+| `pg_restore` error mid-way            | Job `FAILED` (`RESTORE_ERROR`); target dropped and reprovisioned on retry; partial state never marked usable |
+| Verification mismatch                 | `FAILED`, target preserved, alert; requires human decision                                                   |
+| Duplicate approval / double enqueue   | Idempotency key + state-transition guards; second request rejected with current status                       |
 
 ## Failure simulations (Phase 13)
 
-| Simulation | Expected behaviour |
-| --- | --- |
-| Corrupt artifact injected into dev bucket | Pre-restore checksum aborts; nothing restored; alert fired |
-| Kill worker during `pg_restore` | Visibility expiry, re-claim, target rebuilt from scratch; no half-restored database presented as ready |
-| Approve twice / race two approvers | One approval wins; second gets a conflict; single restore job |
-| Restore from expired/deleted S3 object | Clean failure at fetch, category `ARTIFACT_MISSING`, audit trail intact |
+| Simulation                                | Expected behaviour                                                                                     |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Corrupt artifact injected into dev bucket | Pre-restore checksum aborts; nothing restored; alert fired                                             |
+| Kill worker during `pg_restore`           | Visibility expiry, re-claim, target rebuilt from scratch; no half-restored database presented as ready |
+| Approve twice / race two approvers        | One approval wins; second gets a conflict; single restore job                                          |
+| Restore from expired/deleted S3 object    | Clean failure at fetch, category `ARTIFACT_MISSING`, audit trail intact                                |
 
 All simulations run only against local/dev resources and refuse to run against anything else (enforced in code by environment and endpoint checks, not by convention).

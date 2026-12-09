@@ -4,18 +4,18 @@ Phase 1 delivers the architecture and technical specification, before any applic
 
 ## Deliverables checklist
 
-| # | Required deliverable | Where | Status |
-| --- | --- | --- | --- |
-| 1 | Complete system architecture | [architecture.md](architecture.md) | Done — components, data flows, principles, non-functional targets |
-| 2 | Architecture diagram | [diagrams/architecture.md](diagrams/architecture.md) | Done — Mermaid: system, backup state machine, restore state machine, isolation model |
-| 3 | Proposed repository structure | [repository-structure.md](repository-structure.md) | Done — monorepo layout with conventions |
-| 4 | Database schema | [database-schema.md](database-schema.md) | Done — Prisma schema, ERD, RLS sketch |
-| 5 | Backup execution lifecycle | [backup-lifecycle.md](backup-lifecycle.md) | Done — stages, retries, idempotency, verification |
-| 6 | Restoration lifecycle | [restoration-lifecycle.md](restoration-lifecycle.md) | Done — approval flow, isolated targets, RPO/RTO |
-| 7 | Terraform infrastructure plan | [terraform-plan.md](terraform-plan.md) | Done — modules, environments, state, cost analysis |
-| 8 | Security threat model | [threat-model.md](threat-model.md) | Done — STRIDE, isolation layers, residual risks |
-| 9 | Phased implementation roadmap | [roadmap.md](roadmap.md) | Done — 14 phases with exit criteria |
-| 10 | Acceptance criteria for Phase 1 | this file | Done |
+| #   | Required deliverable            | Where                                                | Status                                                                               |
+| --- | ------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| 1   | Complete system architecture    | [architecture.md](architecture.md)                   | Done — components, data flows, principles, non-functional targets                    |
+| 2   | Architecture diagram            | [diagrams/architecture.md](diagrams/architecture.md) | Done — Mermaid: system, backup state machine, restore state machine, isolation model |
+| 3   | Proposed repository structure   | [repository-structure.md](repository-structure.md)   | Done — monorepo layout with conventions                                              |
+| 4   | Database schema                 | [database-schema.md](database-schema.md)             | Done — Prisma schema, ERD, RLS sketch                                                |
+| 5   | Backup execution lifecycle      | [backup-lifecycle.md](backup-lifecycle.md)           | Done — stages, retries, idempotency, verification                                    |
+| 6   | Restoration lifecycle           | [restoration-lifecycle.md](restoration-lifecycle.md) | Done — approval flow, isolated targets, RPO/RTO                                      |
+| 7   | Terraform infrastructure plan   | [terraform-plan.md](terraform-plan.md)               | Done — modules, environments, state, cost analysis                                   |
+| 8   | Security threat model           | [threat-model.md](threat-model.md)                   | Done — STRIDE, isolation layers, residual risks                                      |
+| 9   | Phased implementation roadmap   | [roadmap.md](roadmap.md)                             | Done — 14 phases with exit criteria                                                  |
+| 10  | Acceptance criteria for Phase 1 | this file                                            | Done                                                                                 |
 
 ## Spec challenges raised (required: "challenge the specification wherever necessary")
 

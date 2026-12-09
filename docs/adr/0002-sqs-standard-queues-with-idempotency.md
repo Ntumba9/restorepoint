@@ -13,13 +13,13 @@ The platform needs asynchronous job processing (backups, verifications, restores
 
 ## Rationale
 
-**Standard over FIFO.** FIFO queues provide ordering and exactly-once delivery within a 5-minute deduplication window, at lower throughput and with message-group complexity. RestorePoint does not need global ordering — backups of independent database instances are independent, and per-instance ordering is achievable by the "one active backup per instance" rule enforced in the database. Exactly-once *delivery* is not the real requirement; exactly-once *effect* is, and idempotency keys (`scheduled:<schedule_id>:<fire_time>`, unique constraint in Postgres) provide that regardless of queue type, including across retries hours apart where FIFO deduplication would have expired.
+**Standard over FIFO.** FIFO queues provide ordering and exactly-once delivery within a 5-minute deduplication window, at lower throughput and with message-group complexity. RestorePoint does not need global ordering — backups of independent database instances are independent, and per-instance ordering is achievable by the "one active backup per instance" rule enforced in the database. Exactly-once _delivery_ is not the real requirement; exactly-once _effect_ is, and idempotency keys (`scheduled:<schedule_id>:<fire_time>`, unique constraint in Postgres) provide that regardless of queue type, including across retries hours apart where FIFO deduplication would have expired.
 
 **No Redis.** Redis's candidate jobs in this architecture:
 
-- *Job queue* — SQS is already mandated and better suited (durability, DLQs, visibility timeouts, no extra stateful service to run).
-- *Distributed locking* — the metadata database already provides `SELECT ... FOR UPDATE SKIP LOCKED` and advisory locks; a second coordination system adds failure modes, not safety.
-- *Rate limiting* — the one legitimate use. v1 uses in-memory rate limiting per API instance, documented as a residual risk in the [threat model](../threat-model.md): with multiple API instances, limits are per-instance. If the API scales horizontally before launch, Redis enters for this alone.
+- _Job queue_ — SQS is already mandated and better suited (durability, DLQs, visibility timeouts, no extra stateful service to run).
+- _Distributed locking_ — the metadata database already provides `SELECT ... FOR UPDATE SKIP LOCKED` and advisory locks; a second coordination system adds failure modes, not safety.
+- _Rate limiting_ — the one legitimate use. v1 uses in-memory rate limiting per API instance, documented as a residual risk in the [threat model](../threat-model.md): with multiple API instances, limits are per-instance. If the API scales horizontally before launch, Redis enters for this alone.
 
 Running Redis "because serious systems have Redis" would violate the spec's own no-technology-without-justification rule.
 

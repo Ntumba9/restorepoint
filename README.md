@@ -2,7 +2,7 @@
 
 Cloud backup, infrastructure resilience and disaster recovery platform for business-critical databases.
 
-**Status: Phase 1 complete — architecture and technical specification. No application code yet.** See [docs/roadmap.md](docs/roadmap.md) for the phased plan and [docs/phase-1-acceptance.md](docs/phase-1-acceptance.md) for what Phase 1 delivered.
+**Status: Phase 2 complete: repository scaffold and local development environment.** The API boots and serves a health endpoint; the database layer, backup engine, restore engine and dashboard are not built yet. See [docs/roadmap.md](docs/roadmap.md) for the phased plan, [docs/phase-1-acceptance.md](docs/phase-1-acceptance.md) for Phase 1 and [docs/phase-2-acceptance.md](docs/phase-2-acceptance.md) for what Phase 2 delivered and how it was verified.
 
 ## Problem statement
 
@@ -48,56 +48,87 @@ flowchart LR
 
 Design documentation:
 
-| Document | Contents |
-| --- | --- |
-| [docs/architecture.md](docs/architecture.md) | System architecture, components, data flows, spec challenges |
-| [docs/diagrams/architecture.md](docs/diagrams/architecture.md) | Architecture and lifecycle diagrams (Mermaid) |
-| [docs/repository-structure.md](docs/repository-structure.md) | Proposed monorepo layout |
-| [docs/database-schema.md](docs/database-schema.md) | Platform database schema (Prisma) and ERD |
-| [docs/backup-lifecycle.md](docs/backup-lifecycle.md) | Backup execution lifecycle, states, retries, idempotency |
-| [docs/restoration-lifecycle.md](docs/restoration-lifecycle.md) | Restoration lifecycle, isolated targets, RTO/RPO tracking |
-| [docs/terraform-plan.md](docs/terraform-plan.md) | Terraform modules, environments, state, cost notes |
-| [docs/threat-model.md](docs/threat-model.md) | Security threat model (STRIDE) |
-| [docs/roadmap.md](docs/roadmap.md) | Phased implementation roadmap (14 phases) |
-| [docs/phase-1-acceptance.md](docs/phase-1-acceptance.md) | Phase 1 acceptance criteria and status |
-| [docs/adr/](docs/adr/) | Architecture Decision Records |
+| Document                                                       | Contents                                                     |
+| -------------------------------------------------------------- | ------------------------------------------------------------ |
+| [docs/architecture.md](docs/architecture.md)                   | System architecture, components, data flows, spec challenges |
+| [docs/diagrams/architecture.md](docs/diagrams/architecture.md) | Architecture and lifecycle diagrams (Mermaid)                |
+| [docs/repository-structure.md](docs/repository-structure.md)   | Proposed monorepo layout                                     |
+| [docs/database-schema.md](docs/database-schema.md)             | Platform database schema (Prisma) and ERD                    |
+| [docs/backup-lifecycle.md](docs/backup-lifecycle.md)           | Backup execution lifecycle, states, retries, idempotency     |
+| [docs/restoration-lifecycle.md](docs/restoration-lifecycle.md) | Restoration lifecycle, isolated targets, RTO/RPO tracking    |
+| [docs/terraform-plan.md](docs/terraform-plan.md)               | Terraform modules, environments, state, cost notes           |
+| [docs/threat-model.md](docs/threat-model.md)                   | Security threat model (STRIDE)                               |
+| [docs/roadmap.md](docs/roadmap.md)                             | Phased implementation roadmap (14 phases)                    |
+| [docs/phase-1-acceptance.md](docs/phase-1-acceptance.md)       | Phase 1 acceptance criteria and status                       |
+| [docs/phase-2-acceptance.md](docs/phase-2-acceptance.md)       | Phase 2 acceptance criteria, verification record and limits  |
+| [docs/adr/](docs/adr/)                                         | Architecture Decision Records                                |
 
 ## Technology stack
 
-| Area | Choice |
-| --- | --- |
-| Backend | TypeScript, NestJS, Prisma, PostgreSQL |
-| Frontend | Next.js, TypeScript, Tailwind CSS |
-| Async processing | Amazon SQS + EventBridge Scheduler, workers on ECS Fargate |
-| Storage | Amazon S3 (SSE-KMS, versioning, lifecycle) |
-| Secrets | AWS Secrets Manager |
-| Infrastructure | Terraform (remote state, per-environment configs) |
-| CI/CD | GitHub Actions |
-| Local development | Docker Compose (PostgreSQL + LocalStack) |
+| Area              | Choice                                                     |
+| ----------------- | ---------------------------------------------------------- |
+| Backend           | TypeScript, NestJS, Prisma, PostgreSQL                     |
+| Frontend          | Next.js, TypeScript, Tailwind CSS                          |
+| Async processing  | Amazon SQS + EventBridge Scheduler, workers on ECS Fargate |
+| Storage           | Amazon S3 (SSE-KMS, versioning, lifecycle)                 |
+| Secrets           | AWS Secrets Manager                                        |
+| Infrastructure    | Terraform (remote state, per-environment configs)          |
+| CI/CD             | GitHub Actions                                             |
+| Local development | Docker Compose (PostgreSQL + LocalStack)                   |
 
 ## System requirements
 
-Planned for Phase 2 onwards: Node.js 20 LTS, Docker and Docker Compose, Terraform 1.6+ (for infrastructure work), an AWS account (for cloud deployment only; local development uses LocalStack).
+Required for local development:
+
+- Node.js 20 LTS or later (verified on Node 22)
+- Docker and Docker Compose (for PostgreSQL and LocalStack)
+- Terraform 1.6+ (for infrastructure work only, from Phase 9)
+- An AWS account (for cloud deployment only; local development uses LocalStack)
 
 ## Local installation
 
-Not yet available. The development environment is delivered in Phase 2 (see [docs/roadmap.md](docs/roadmap.md)). This section will be replaced with verified, tested instructions — not aspirational ones.
+Verified on a clean checkout:
+
+```bash
+git clone https://github.com/Ntumba9/restorepoint.git
+cd restorepoint
+cp .env.example .env
+npm install
+npm run dev:api
+```
+
+`npm run dev:api` builds the shared packages first (via a `predev:api` hook), then starts the API with hot reload. The health endpoint answers at <http://localhost:3001/v1/health>:
+
+```json
+{ "status": "ok", "service": "restorepoint-api", "phase": "2-scaffold", "timestamp": "..." }
+```
+
+To run the local data services (PostgreSQL 16 and LocalStack for S3/SQS/Secrets Manager/KMS):
+
+```bash
+docker compose up -d
+npm run seed
+```
+
+The Compose stack creates the LocalStack resources (bucket, queues, CMK) automatically via an init hook. The seed script inserts a development organisation, admin user and example database instance. See [docs/phase-2-acceptance.md](docs/phase-2-acceptance.md) for the full verification record, including what was and was not exercised.
 
 ## Environment configuration
 
-`.env.example` is present at the repository root and documents every variable the platform will use. No real credentials belong in `.env`, and `.env` is git-ignored.
+Copy `.env.example` to `.env`. The schema is enforced at boot by `@restorepoint/config` (zod): the API and workers refuse to start on a malformed environment instead of failing later at runtime. No real credentials belong in `.env`, and `.env` is git-ignored.
 
 ## Database setup
 
-The platform database schema is specified in [docs/database-schema.md](docs/database-schema.md). Migrations ship with Phase 3.
+The platform database schema is specified in [docs/database-schema.md](docs/database-schema.md). Migrations ship with Phase 3. The Compose stack starts an empty PostgreSQL 16 instance in the meantime.
 
 ## Running the application
 
-Not yet available (Phase 4 onwards).
+- API: `npm run dev:api` (health endpoint at <http://localhost:3001/v1/health>)
+- Worker scaffold: `npm run dev:worker` (requires `WORKER_ROLE=backup|verification|restore`; queue consumption starts in Phase 4)
+- Web dashboard: Phase 12
 
 ## Running tests
 
-Not yet available. The testing strategy (unit, integration, end-to-end, failure injection) is defined in [docs/roadmap.md](docs/roadmap.md) and the engineering requirements of each phase.
+The automated test suites (unit, integration, end-to-end, failure injection) are defined in [docs/roadmap.md](docs/roadmap.md) and start landing with the code they cover from Phase 3 onwards. Today the verified checks are `npm run typecheck`, `npm run lint` and `npm run format:check`.
 
 ## AWS deployment
 
@@ -119,7 +150,7 @@ See [docs/restoration-lifecycle.md](docs/restoration-lifecycle.md). Restores run
 
 Current, honest limitations:
 
-- Everything after Phase 1 is unbuilt. No code, tests, infrastructure or deployments exist yet.
+- Everything from Phase 3 onwards is unbuilt. No database layer, backup engine, restore engine, tests, infrastructure or deployments exist yet.
 - Nothing in this repository has been tested against AWS. Where a design decision depends on AWS behaviour, it is marked as unverified until Phase 8 provisions real infrastructure.
 - PostgreSQL is the only supported database engine in v1; MySQL is a designed-for extension, not a commitment.
 - RPO/RTO figures will be measured, not estimated, once the system runs. Any number quoted before then would be fabrication.

@@ -4,7 +4,7 @@ Status: Accepted (Phase 1)
 
 ## Context
 
-Two credible ways to back up a PostgreSQL database on AWS: storage-level snapshots (RDS snapshots) or logical dumps (`pg_dump`). The spec requires supporting databases an organisation *registers* with the platform.
+Two credible ways to back up a PostgreSQL database on AWS: storage-level snapshots (RDS snapshots) or logical dumps (`pg_dump`). The spec requires supporting databases an organisation _registers_ with the platform.
 
 ## Decision
 
