@@ -27,7 +27,9 @@ erDiagram
     ORGANISATIONS ||--o{ AUDIT_EVENTS : records
 ```
 
-## Prisma schema (proposed)
+## Prisma schema
+
+The implemented schema lives at `packages/database/prisma/schema.prisma` (Phase 3). It matches the design below with three refinements: plural snake_case table names via `@@map` (`organisations`, `backup_jobs`, ...), `@db.Uuid` on id and foreign-key columns so RLS policies can cast to `uuid`, and an added `RefreshToken` model for rotating refresh tokens (threat-model requirement that this document missed).
 
 ```prisma
 generator client {
@@ -292,7 +294,9 @@ model AuditEvent {
 }
 ```
 
-## Row-level security sketch (Phase 3 will implement)
+## Row-level security (implemented in Phase 3)
+
+The implemented policies live in `packages/database/prisma/migrations/0002_rls.sql`. Sketch:
 
 ```sql
 ALTER TABLE backup_jobs ENABLE ROW LEVEL SECURITY;

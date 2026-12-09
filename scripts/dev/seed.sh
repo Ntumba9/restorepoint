@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
-# Seeds local development data. Phase 2 scope: verifies the local stack is
-# reachable and writes a marker object so the storage path can be exercised
-# before the backup engine exists (Phase 4). Real demo data (organisations,
-# instances, jobs) lands with the schema in Phase 3.
+# Applies migrations and seeds local development data against the Compose
+# stack's PostgreSQL. Idempotent: safe to re-run.
+#
+# Usage: npm run seed   (after: docker compose up -d)
 
 set -euo pipefail
 
-LS_CONTAINER="${LS_CONTAINER:-restorepoint-localstack}"
-BUCKET="${BACKUP_BUCKET_NAME:-restorepoint-backups-dev}"
+PG_CONTAINER="${PG_CONTAINER:-restorepoint-postgres}"
+export DATABASE_URL="${DATABASE_URL:-postgresql://restorepoint:restorepoint@localhost:5432/restorepoint}"
 
-docker exec "$LS_CONTAINER" awslocal s3api put-object \
-  --bucket "$BUCKET" \
-  --key "dev-seed/marker.txt" \
-  --body /dev/null \
-  --metadata seeded-by=scripts-dev-seed,phase=2
+echo "Applying migrations..."
+for f in packages/database/prisma/migrations/*.sql; do
+  docker exec -i "$PG_CONTAINER" psql -U restorepoint -d restorepoint -v ON_ERROR_STOP=1 -f - < "$f"
+  echo "  applied $f"
+done
 
-echo "Seed complete: wrote s3://$BUCKET/dev-seed/marker.txt (local emulation)."
+echo "Seeding development data..."
+npx tsx packages/database/prisma/seed.ts
+
+echo "Seed complete."

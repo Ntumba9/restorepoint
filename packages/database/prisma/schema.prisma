@@ -1,0 +1,285 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  OWNER
+  ADMIN
+  OPERATOR
+  VIEWER
+}
+
+enum DatabaseEngine {
+  POSTGRESQL
+  // MYSQL reserved for a later phase
+}
+
+enum InstanceStatus {
+  PENDING_CHECK
+  ACTIVE
+  UNREACHABLE
+  DISABLED
+}
+
+enum BackupJobStatus {
+  QUEUED
+  RUNNING
+  UPLOADING
+  VERIFYING
+  VERIFIED
+  FAILED
+  EXPIRED
+  QUARANTINED
+}
+
+enum BackupTrigger {
+  MANUAL
+  SCHEDULED
+  RETRY
+}
+
+enum VerificationStatus {
+  RUNNING
+  PASSED
+  FAILED
+}
+
+enum RestoreJobStatus {
+  REQUESTED
+  APPROVED
+  REJECTED
+  PROVISIONING
+  VERIFYING_SOURCE
+  RESTORING
+  VERIFYING_RESTORE
+  READY
+  COMPLETED
+  FAILED
+}
+
+model Organisation {
+  id String @db.Uuid             @id @default(uuid())
+  name              String
+  slug              String             @unique
+  createdAt DateTime           @default(now()) @map("created_at")
+  updatedAt DateTime           @updatedAt @map("updated_at")
+  memberships       Membership[]
+  databaseInstances DatabaseInstance[]
+  retentionPolicies RetentionPolicy[]
+  backupJobs BackupJob[]
+  restoreJobs RestoreJob[]
+  auditEvents AuditEvent[]
+  @@map("organisations")
+}
+
+model User {
+  id String @db.Uuid       @id @default(uuid())
+  email        String       @unique
+  name         String
+  passwordHash String @map("password_hash")
+  createdAt DateTime     @default(now()) @map("created_at")
+  updatedAt DateTime     @updatedAt @map("updated_at")
+  memberships  Membership[]
+  refreshTokens RefreshToken[]
+  auditEvents AuditEvent[]
+  @@map("users")
+}
+
+model Membership {
+  organisationId String @db.Uuid @map("organisation_id")
+  userId String @db.Uuid @map("user_id")
+  role           Role
+  createdAt DateTime     @default(now()) @map("created_at")
+  organisation   Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([organisationId, userId])
+  @@map("memberships")
+}
+
+model DatabaseInstance {
+  id String @db.Uuid          @id @default(uuid())
+  organisationId String @db.Uuid @map("organisation_id")
+  name               String
+  engine             DatabaseEngine  @default(POSTGRESQL)
+  host               String
+  port               Int             @default(5432)
+  databaseName String @map("database_name")
+  username           String
+  // ARN of the Secrets Manager secret holding the password. Never the password.
+  credentialSecretRef String @map("credential_secret_ref")
+  sslMode String          @default("require") @map("ssl_mode")
+  environmentTag String          @default("unspecified")  @map("environment_tag") // e.g. production, staging
+  status             InstanceStatus  @default(PENDING_CHECK)
+  lastConnectionCheckAt DateTime? @map("last_connection_check_at")
+  lastConnectionError String? @map("last_connection_error")
+  createdAt DateTime        @default(now()) @map("created_at")
+  updatedAt DateTime        @updatedAt @map("updated_at")
+  organisation       Organisation    @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  schedules          BackupSchedule[]
+  backupJobs BackupJob[]
+
+  @@unique([organisationId, name])
+  @@index([organisationId])
+  @@map("database_instances")
+}
+
+model RetentionPolicy {
+  id String @db.Uuid           @id @default(uuid())
+  organisationId String @db.Uuid @map("organisation_id")
+  name           String
+  keepDaily Int              @default(7) @map("keep_daily")
+  keepWeekly Int              @default(4) @map("keep_weekly")
+  keepMonthly Int              @default(6) @map("keep_monthly")
+  glacierAfterDays Int?            @map("glacier_after_days") // null = never transition
+  createdAt DateTime         @default(now()) @map("created_at")
+  updatedAt DateTime         @updatedAt @map("updated_at")
+  organisation   Organisation     @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  schedules      BackupSchedule[]
+
+  @@unique([organisationId, name])
+  @@map("retention_policies")
+}
+
+model BackupSchedule {
+  id String @db.Uuid           @id @default(uuid())
+  databaseInstanceId String @db.Uuid @map("database_instance_id")
+  retentionPolicyId String @db.Uuid @map("retention_policy_id")
+  cronExpression String            @map("cron_expression") // validated on write; mirrored to EventBridge
+  enabled            Boolean          @default(true)
+  eventBridgeScheduleArn String?       @map("event_bridge_schedule_arn") // null until synced
+  nextRunAt DateTime? @map("next_run_at")
+  createdAt DateTime         @default(now()) @map("created_at")
+  updatedAt DateTime         @updatedAt @map("updated_at")
+  databaseInstance DatabaseInstance @relation(fields: [databaseInstanceId], references: [id], onDelete: Cascade)
+  retentionPolicy RetentionPolicy  @relation(fields: [retentionPolicyId], references: [id])
+  backupJobs BackupJob[]
+
+  @@index([enabled, nextRunAt])
+  @@map("backup_schedules")
+}
+
+model BackupJob {
+  id String @db.Uuid           @id @default(uuid())
+  organisationId String @db.Uuid @map("organisation_id")
+  databaseInstanceId String @db.Uuid @map("database_instance_id")
+  scheduleId String? @db.Uuid @map("schedule_id")
+  trigger            BackupTrigger
+  status             BackupJobStatus  @default(QUEUED)
+  attempt            Int              @default(0)
+  maxAttempts Int              @default(3) @map("max_attempts")
+  idempotencyKey String           @unique @map("idempotency_key")
+  failureCategory String?           @map("failure_category") // e.g. SOURCE_UNREACHABLE, DUMP_ERROR, UPLOAD_ERROR, CHECKSUM_MISMATCH
+  failureDetail String? @map("failure_detail")
+  queuedAt DateTime         @default(now()) @map("queued_at")
+  startedAt DateTime? @map("started_at")
+  completedAt DateTime? @map("completed_at")
+  heartbeatAt DateTime? @map("heartbeat_at")
+  organisation       Organisation     @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  databaseInstance DatabaseInstance @relation(fields: [databaseInstanceId], references: [id])
+  schedule           BackupSchedule?  @relation(fields: [scheduleId], references: [id])
+  artifact           BackupArtifact?
+  verificationRuns VerificationRun[]
+
+  @@index([organisationId, status])
+  @@index([databaseInstanceId, queuedAt])
+  @@map("backup_jobs")
+}
+
+model BackupArtifact {
+  id String @db.Uuid     @id @default(uuid())
+  backupJobId String @db.Uuid     @unique @map("backup_job_id")
+  s3Bucket String @map("s3_bucket")
+  s3Key String @map("s3_key")
+  s3VersionId String @map("s3_version_id")
+  kmsKeyId String @map("kms_key_id")
+  sizeBytes BigInt @map("size_bytes")
+  sha256       String
+  format       String     @default("PGDUMP_CUSTOM")
+  engineVersion String @map("engine_version")
+  storageClass String     @default("STANDARD") @map("storage_class")
+  uploadedAt DateTime @map("uploaded_at")
+  expiresAt DateTime?   @map("expires_at") // derived from retention policy at creation
+  backupJob BackupJob  @relation(fields: [backupJobId], references: [id], onDelete: Cascade)
+  restoreJobs RestoreJob[]
+
+  @@index([sha256])
+  @@map("backup_artifacts")
+}
+
+model VerificationRun {
+  id String @db.Uuid             @id @default(uuid())
+  backupJobId String @db.Uuid @map("backup_job_id")
+  status       VerificationStatus @default(RUNNING)
+  method       String             // CHECKSUM_RECOMPUTE | ARCHIVE_LISTING | METADATA_CONSISTENCY
+  recomputedSha256 String? @map("recomputed_sha256")
+  report       Json?              // structured details: toc entries, sizes, mismatches
+  startedAt DateTime           @default(now()) @map("started_at")
+  finishedAt DateTime? @map("finished_at")
+  backupJob BackupJob          @relation(fields: [backupJobId], references: [id], onDelete: Cascade)
+
+  @@index([backupJobId])
+  @@map("verification_runs")
+}
+
+model RestoreJob {
+  id String @db.Uuid           @id @default(uuid())
+  organisationId String @db.Uuid @map("organisation_id")
+  backupArtifactId String @db.Uuid @map("backup_artifact_id")
+  status            RestoreJobStatus @default(REQUESTED)
+  targetDescription String            @map("target_description") // isolated target identifier (never the source)
+  requestedById String @db.Uuid @map("requested_by_id")
+  approvedById String? @db.Uuid @map("approved_by_id")
+  rejectionReason String? @map("rejection_reason")
+  idempotencyKey String           @unique @map("idempotency_key")
+  rtoTargetMinutes Int? @map("rto_target_minutes")
+  rtoActualMinutes Int? @map("rto_actual_minutes")
+  failureDetail String? @map("failure_detail")
+  requestedAt DateTime         @default(now()) @map("requested_at")
+  approvedAt DateTime? @map("approved_at")
+  startedAt DateTime? @map("started_at")
+  readyAt DateTime? @map("ready_at")
+  completedAt DateTime? @map("completed_at")
+  organisation      Organisation     @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  backupArtifact BackupArtifact   @relation(fields: [backupArtifactId], references: [id])
+
+  @@index([organisationId, status])
+  @@map("restore_jobs")
+}
+
+model AuditEvent {
+  id String @db.Uuid      @id @default(uuid())
+  organisationId String? @db.Uuid @map("organisation_id")
+  actorUserId String? @db.Uuid      @map("actor_user_id") // null for system actors
+  actorType String      @default("USER")  @map("actor_type") // USER | SYSTEM
+  action         String      // e.g. backup.triggered, restore.approved, auth.login_failed
+  resourceType String? @map("resource_type")
+  resourceId String? @map("resource_id")
+  metadata       Json?
+  ipAddress String? @map("ip_address")
+  createdAt DateTime    @default(now()) @map("created_at")
+  organisation   Organisation? @relation(fields: [organisationId], references: [id], onDelete: SetNull)
+  actorUser User?       @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([organisationId, createdAt])
+  @@index([action, createdAt])
+  @@map("audit_events")
+}
+
+model RefreshToken {
+  id String @db.Uuid    @id @default(uuid())
+  userId String @db.Uuid    @map("user_id")
+  tokenHash    String    @unique @map("token_hash")
+  expiresAt    DateTime  @map("expires_at")
+  revokedAt    DateTime? @map("revoked_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}

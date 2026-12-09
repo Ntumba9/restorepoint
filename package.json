@@ -12,7 +12,7 @@
     "dev:api": "npm run dev --workspace apps/api",
     "predev:worker": "npm run build:packages",
     "dev:worker": "npm run dev --workspace apps/worker",
-    "build:packages": "npm run build --workspace packages/types --workspace packages/config --workspace packages/aws --if-present",
+    "build:packages": "npm run build --workspace packages/types --workspace packages/config --workspace packages/aws --workspace packages/database --if-present",
     "build": "npm run build:packages && npm run build --workspace apps/api --workspace apps/worker --if-present",
     "pretypecheck": "npm run build:packages",
     "typecheck": "npm run typecheck --workspaces --if-present",
@@ -20,11 +20,17 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "localstack:init": "bash scripts/dev/localstack-init.sh",
-    "seed": "bash scripts/dev/seed.sh"
+    "seed": "bash scripts/dev/seed.sh",
+    "test:integration": "npm run test:integration:rls && npm run test:integration:auth",
+    "test:integration:rls": "tsx packages/database/test/rls.integration.ts",
+    "test:integration:auth": "npm run build && tsx apps/api/test/auth.integration.ts"
   },
   "devDependencies": {
     "@types/node": "^20.14.0",
+    "@types/pg": "^8.23.1",
+    "embedded-postgres": "^19.0.0-beta.20",
     "eslint": "^9.9.0",
+    "pg": "^8.23.1",
     "prettier": "^3.3.3",
     "typescript": "^5.5.4",
     "typescript-eslint": "^8.0.0"

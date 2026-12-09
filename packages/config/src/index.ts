@@ -28,6 +28,8 @@ const envSchema = z.object({
 
   DB_CREDENTIALS_SECRET_PREFIX: z.string().default('restorepoint/db-credentials/'),
 
+  JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
+
   WORKER_ROLE: z.enum(['backup', 'verification', 'restore']).optional(),
   WORKER_CONCURRENCY: z.coerce.number().int().positive().default(2),
 

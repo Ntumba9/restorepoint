@@ -1,0 +1,245 @@
+/**
+ * Auth + RBAC integration check against a real API instance backed by an
+ * embedded Postgres with the migrations applied.
+ *
+ * Covers: register, login, wrong-password rejection, refresh rotation,
+ * organisation read with a valid token, cross-organisation rejection, and the
+ * audit trail rows these flows must write.
+ *
+ * Run with: npx tsx apps/api/test/auth.integration.ts
+ */
+import EmbeddedPostgres from 'embedded-postgres';
+import { readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { Client } from 'pg';
+
+const ROOT = join(__dirname, '..', '..', '..');
+const PORT = 55497;
+const API_PORT = 3999;
+
+async function main(): Promise<void> {
+  rmSync('/tmp/rp-pgdata-auth', { recursive: true, force: true });
+  const pg = new EmbeddedPostgres({
+    databaseDir: '/tmp/rp-pgdata-auth',
+    user: 'restorepoint',
+    password: 'restorepoint',
+    port: PORT,
+  });
+  await pg.initialise();
+  await pg.start();
+
+  const databaseUrl = `postgresql://restorepoint:restorepoint@localhost:${PORT}/postgres`;
+  const admin = new Client({ connectionString: databaseUrl });
+  await admin.connect();
+  for (const file of ['0001_init.sql', '0002_rls.sql']) {
+    await admin.query(
+      readFileSync(join(ROOT, 'packages/database/prisma/migrations', file), 'utf8'),
+    );
+  }
+
+  // Boot the compiled API against the embedded database.
+  process.env.DATABASE_URL = databaseUrl;
+  process.env.JWT_SECRET = 'integration-test-secret-integration-test-secret';
+  process.env.API_PORT = String(API_PORT);
+  const { spawn } = await import('node:child_process');
+  const api = spawn('node', [join(ROOT, 'apps/api/dist/main.js')], {
+    env: { ...process.env },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let apiStderr = '';
+  api.stderr?.on('data', (chunk: Buffer) => {
+    apiStderr += chunk.toString();
+  });
+  api.stdout?.on('data', (chunk: Buffer) => {
+    apiStderr += chunk.toString();
+  });
+
+  let failures = 0;
+  const check = (name: string, ok: boolean, detail = ''): void => {
+    console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` - ${detail}` : ''}`);
+    if (!ok) failures += 1;
+  };
+
+  const base = `http://localhost:${API_PORT}/v1`;
+  const post = async (path: string, body: unknown, headers: Record<string, string> = {}) => {
+    const res = await fetch(`${base}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    });
+    return {
+      status: res.status,
+      body: (await res.json().catch(() => ({}))) as Record<string, unknown>,
+    };
+  };
+  const get = async (path: string, headers: Record<string, string> = {}) => {
+    const res = await fetch(`${base}${path}`, { headers });
+    return {
+      status: res.status,
+      body: (await res.json().catch(() => ({}))) as Record<string, unknown>,
+    };
+  };
+
+  try {
+    // Wait for the API to listen.
+    let up = false;
+    for (let i = 0; i < 40; i += 1) {
+      const res = await fetch(`${base}/health`).catch(() => null);
+      if (res?.ok) {
+        up = true;
+        const health = (await res.json()) as { status: string; checks: { database: string } };
+        check(
+          'health endpoint reports database up',
+          health.checks.database === 'up' && health.status === 'ok',
+        );
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    if (!up) {
+      check('api boots', false, 'never answered /v1/health');
+      throw new Error('api did not start');
+    }
+
+    // Register two organisations.
+    const regA = await post('/auth/register', {
+      email: 'OwnerA@Example.com',
+      name: 'Owner A',
+      password: 'correct horse battery',
+      organisationName: 'Org A',
+    });
+    check(
+      'register org A returns tokens',
+      regA.status === 201 && typeof regA.body.accessToken === 'string',
+      `status=${regA.status}`,
+    );
+    const regB = await post('/auth/register', {
+      email: 'ownerb@example.com',
+      name: 'Owner B',
+      password: 'correct horse battery',
+      organisationName: 'Org B',
+    });
+    check('register org B returns tokens', regB.status === 201, `status=${regB.status}`);
+
+    // Duplicate email rejected without detail.
+    const dup = await post('/auth/register', {
+      email: 'ownera@example.com',
+      name: 'Copy',
+      password: 'correct horse battery',
+      organisationName: 'Copy Org',
+    });
+    check('duplicate email rejected with 409', dup.status === 409, `status=${dup.status}`);
+
+    // Short password rejected by validation.
+    const weak = await post('/auth/register', {
+      email: 'weak@example.com',
+      name: 'Weak',
+      password: 'short',
+      organisationName: 'Weak Org',
+    });
+    check('short password rejected with 400', weak.status === 400, `status=${weak.status}`);
+
+    // Login: right and wrong password.
+    const login = await post('/auth/login', {
+      email: 'OwnerA@Example.com',
+      password: 'correct horse battery',
+    });
+    check(
+      'login succeeds (email case-insensitive)',
+      login.status === 200 && typeof login.body.accessToken === 'string',
+      `status=${login.status}`,
+    );
+    const badLogin = await post('/auth/login', {
+      email: 'ownera@example.com',
+      password: 'wrong password wrong',
+    });
+    check('wrong password rejected with 401', badLogin.status === 401, `status=${badLogin.status}`);
+
+    const tokenA = (login.body.accessToken ?? regA.body.accessToken) as string;
+
+    // Resolve org A id through the database for header use.
+    const orgARow = await admin.query("SELECT id FROM organisations WHERE slug = 'org-a'");
+    const orgAId = orgARow.rows[0]?.id as string;
+    const orgBRow = await admin.query("SELECT id FROM organisations WHERE slug = 'org-b'");
+    const orgBId = orgBRow.rows[0]?.id as string;
+
+    // Authenticated read with org context.
+    const orgRead = await get('/organisations/current', {
+      authorization: `Bearer ${tokenA}`,
+      'x-organisation-id': orgAId,
+    });
+    check(
+      'org read with valid token + membership',
+      orgRead.status === 200 && (orgRead.body as { slug?: string }).slug === 'org-a',
+      `status=${orgRead.status}`,
+    );
+
+    // Cross-organisation access: org A's token against org B's id.
+    const cross = await get('/organisations/current', {
+      authorization: `Bearer ${tokenA}`,
+      'x-organisation-id': orgBId,
+    });
+    check('cross-org access rejected with 401', cross.status === 401, `status=${cross.status}`);
+
+    // No token at all.
+    const anon = await get('/organisations/current', { 'x-organisation-id': orgAId });
+    check('anonymous request rejected with 401', anon.status === 401, `status=${anon.status}`);
+
+    // Members list.
+    const members = await get('/organisations/current/members', {
+      authorization: `Bearer ${tokenA}`,
+      'x-organisation-id': orgAId,
+    });
+    check(
+      'members list returns the owner',
+      members.status === 200 &&
+        Array.isArray(members.body) &&
+        (members.body as unknown[]).length === 1,
+      `status=${members.status}`,
+    );
+
+    // Refresh rotation: old token works once, then is dead.
+    const refreshToken = login.body.refreshToken as string;
+    const refreshed = await post('/auth/refresh', { refreshToken });
+    check(
+      'refresh rotates and returns new tokens',
+      refreshed.status === 200 &&
+        typeof refreshed.body.refreshToken === 'string' &&
+        refreshed.body.refreshToken !== refreshToken,
+      `status=${refreshed.status}`,
+    );
+    const reuse = await post('/auth/refresh', { refreshToken });
+    check('reused refresh token rejected with 401', reuse.status === 401, `status=${reuse.status}`);
+
+    // Audit trail.
+    const audit = await admin.query(
+      'SELECT action, count(*)::int AS n FROM audit_events GROUP BY action ORDER BY action',
+    );
+    const actions = Object.fromEntries(
+      audit.rows.map((r: { action: string; n: number }) => [r.action, r.n]),
+    );
+    check(
+      'audit: auth.register written for both orgs',
+      actions['auth.register'] === 2,
+      JSON.stringify(actions),
+    );
+    check('audit: auth.login written', (actions['auth.login'] ?? 0) >= 1);
+    check(
+      'audit: auth.login_failed written for wrong password',
+      (actions['auth.login_failed'] ?? 0) >= 1,
+    );
+  } finally {
+    api.kill('SIGINT');
+    await admin.end();
+    await pg.stop();
+  }
+
+  console.log(failures === 0 ? 'ALL CHECKS PASSED' : `${failures} CHECK(S) FAILED`);
+  if (failures > 0) {
+    console.log('--- api stderr (tail) ---');
+    console.log(apiStderr.split('\n').slice(-15).join('\n'));
+  }
+  process.exit(failures === 0 ? 0 : 1);
+}
+
+void main();

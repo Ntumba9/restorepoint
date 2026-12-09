@@ -1,23 +1,37 @@
 import { Controller, Get } from '@nestjs/common';
+import { PrismaService } from '../prisma/prisma.service';
 
 interface HealthResponse {
-  status: 'ok';
+  status: 'ok' | 'degraded';
   service: string;
   phase: string;
+  checks: {
+    database: 'up' | 'down';
+  };
   timestamp: string;
 }
 
 @Controller('health')
 export class HealthController {
+  constructor(private readonly prisma: PrismaService) {}
+
   @Get()
-  check(): HealthResponse {
+  async check(): Promise<HealthResponse> {
+    let database: 'up' | 'down' = 'down';
+    try {
+      await this.prisma.db.$queryRaw`SELECT 1`;
+      database = 'up';
+    } catch {
+      database = 'down';
+    }
     return {
-      status: 'ok',
+      // A down database reports 200 with status "degraded": the process is
+      // alive, its dependency is not. Load balancers that need a failing
+      // status code get one from the /readiness endpoint (Phase 4).
+      status: database === 'up' ? 'ok' : 'degraded',
       service: 'restorepoint-api',
-      // Phase 2: no database or queue checks yet. This endpoint gains real
-      // dependency probes (Postgres, SQS) in Phases 3-4 and must not claim
-      // readiness it has not verified.
-      phase: '2-scaffold',
+      phase: '3-backend-foundations',
+      checks: { database },
       timestamp: new Date().toISOString(),
     };
   }

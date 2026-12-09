@@ -2,7 +2,7 @@
 
 Cloud backup, infrastructure resilience and disaster recovery platform for business-critical databases.
 
-**Status: Phase 2 complete: repository scaffold and local development environment.** The API boots and serves a health endpoint; the database layer, backup engine, restore engine and dashboard are not built yet. See [docs/roadmap.md](docs/roadmap.md) for the phased plan, [docs/phase-1-acceptance.md](docs/phase-1-acceptance.md) for Phase 1 and [docs/phase-2-acceptance.md](docs/phase-2-acceptance.md) for what Phase 2 delivered and how it was verified.
+**Status: Phase 3 complete: backend foundations.** Prisma schema and migrations, row-level security, authentication (register/login/rotating refresh, argon2id), organisations with RBAC, append-only audit trail, structured logging. The backup engine, restore engine and dashboard are not built yet. See [docs/roadmap.md](docs/roadmap.md) for the phased plan and the phase acceptance docs ([Phase 1](docs/phase-1-acceptance.md), [Phase 2](docs/phase-2-acceptance.md), [Phase 3](docs/phase-3-acceptance.md)) for what each delivered and how it was verified.
 
 ## Problem statement
 
@@ -61,6 +61,7 @@ Design documentation:
 | [docs/roadmap.md](docs/roadmap.md)                             | Phased implementation roadmap (14 phases)                    |
 | [docs/phase-1-acceptance.md](docs/phase-1-acceptance.md)       | Phase 1 acceptance criteria and status                       |
 | [docs/phase-2-acceptance.md](docs/phase-2-acceptance.md)       | Phase 2 acceptance criteria, verification record and limits  |
+| [docs/phase-3-acceptance.md](docs/phase-3-acceptance.md)       | Phase 3 acceptance criteria, verification record and limits  |
 | [docs/adr/](docs/adr/)                                         | Architecture Decision Records                                |
 
 ## Technology stack
@@ -122,13 +123,24 @@ The platform database schema is specified in [docs/database-schema.md](docs/data
 
 ## Running the application
 
-- API: `npm run dev:api` (health endpoint at <http://localhost:3001/v1/health>)
+- API: `npm run dev:api` (health endpoint at <http://localhost:3001/v1/health>, reports database status)
 - Worker scaffold: `npm run dev:worker` (requires `WORKER_ROLE=backup|verification|restore`; queue consumption starts in Phase 4)
 - Web dashboard: Phase 12
 
+API surface in Phase 3:
+
+- `POST /v1/auth/register` - creates an organisation and its OWNER user, returns access + refresh tokens
+- `POST /v1/auth/login` - email + password (argon2id), returns tokens
+- `POST /v1/auth/refresh` - rotates the refresh token, returns a new pair
+- `GET /v1/organisations/current` and `/current/members` - bearer token + `x-organisation-id` header, membership-checked per request
+
 ## Running tests
 
-The automated test suites (unit, integration, end-to-end, failure injection) are defined in [docs/roadmap.md](docs/roadmap.md) and start landing with the code they cover from Phase 3 onwards. Today the verified checks are `npm run typecheck`, `npm run lint` and `npm run format:check`.
+```bash
+npm run test:integration
+```
+
+Two integration suites run against an embedded PostgreSQL (a real Postgres binary with the actual migrations applied, no mocks): RLS isolation and audit append-only (8 checks), and the auth/RBAC flow against a live API (16 checks). A unit-test framework lands with Phase 4. The static gates are `npm run typecheck`, `npm run lint` and `npm run format:check`.
 
 ## AWS deployment
 
@@ -150,7 +162,7 @@ See [docs/restoration-lifecycle.md](docs/restoration-lifecycle.md). Restores run
 
 Current, honest limitations:
 
-- Everything from Phase 3 onwards is unbuilt. No database layer, backup engine, restore engine, tests, infrastructure or deployments exist yet.
+- Everything from Phase 4 onwards is unbuilt. No backup engine, restore engine, queue consumption, dashboard, infrastructure or deployments exist yet.
 - Nothing in this repository has been tested against AWS. Where a design decision depends on AWS behaviour, it is marked as unverified until Phase 8 provisions real infrastructure.
 - PostgreSQL is the only supported database engine in v1; MySQL is a designed-for extension, not a commitment.
 - RPO/RTO figures will be measured, not estimated, once the system runs. Any number quoted before then would be fabrication.
