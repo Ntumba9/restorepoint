@@ -78,7 +78,6 @@ Docker) and is marked untested below. Nothing has touched real AWS.
 - **Lifecycle rules unproven**: `terraform validate` checks syntax and
   reference integrity, not applied behaviour. The exit criterion "lifecycle
   rules proven by Terraform-applied configuration" stays open for Phase 8.
-- **CI workflow unrun**: the Actions workflow is written and every command
-  in it was run locally and passes, but no GitHub Actions run has executed
-  yet (it fires on the next push).
+- **CI workflow unpublished**: see above; needs a `workflow`-scoped push
+  token. Until it lands, the checks run locally only.
 - LocalStack path remains unexecuted (no Docker).
