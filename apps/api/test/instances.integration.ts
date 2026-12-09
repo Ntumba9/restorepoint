@@ -251,6 +251,38 @@ async function main(): Promise<void> {
       Array.isArray(jobList.body) && (jobList.body as unknown[]).length === 1,
     );
 
+    // --- Storage metrics -------------------------------------------------------
+    // Seed two artifacts directly (the worker commits them in real flow) and
+    // read the organisation storage summary.
+    await admin.query(
+      `INSERT INTO backup_artifacts (id, backup_job_id, s3_bucket, s3_key, s3_version_id, kms_key_id, size_bytes, sha256, engine_version, uploaded_at)
+       VALUES (gen_random_uuid(), $1, 'b', 'k1', 'v1', 'key', 1500, md5('a'), '19.0', now())`,
+      [job1?.id],
+    );
+    const jobRow = await admin.query(
+      `INSERT INTO backup_jobs (id, organisation_id, database_instance_id, trigger, status, idempotency_key)
+       VALUES (gen_random_uuid(), $1, $2, 'MANUAL', 'VERIFIED', 'manual:test:req-2') RETURNING id`,
+      [orgId, instanceId],
+    );
+    await admin.query(
+      `INSERT INTO backup_artifacts (id, backup_job_id, s3_bucket, s3_key, s3_version_id, kms_key_id, size_bytes, sha256, engine_version, uploaded_at)
+       VALUES (gen_random_uuid(), $1, 'b', 'k2', 'v2', 'key', 2500, md5('b'), '19.0', now())`,
+      [jobRow.rows[0].id],
+    );
+    const storage = await call('GET', '/organisations/current/storage', undefined, auth);
+    check('storage endpoint responds', storage.status === 200, String(storage.status));
+    check(
+      'storage totals aggregate artifacts',
+      storage.body.totalArtifacts === 2 && storage.body.totalBytes === 4000,
+      JSON.stringify(storage.body).slice(0, 120),
+    );
+    const crossStorage = await call('GET', '/organisations/current/storage', undefined, outsider);
+    check(
+      'storage is org-scoped',
+      crossStorage.status === 200 && crossStorage.body.totalArtifacts === 0,
+      JSON.stringify(crossStorage.body).slice(0, 80),
+    );
+
     // --- RBAC ------------------------------------------------------------------
     const viewerRegister = await call(
       'POST',

@@ -48,13 +48,24 @@ export class S3ArtifactStore implements ArtifactStore {
     organisationId: string;
     body: AsyncIterable<Uint8Array>;
     kmsKeyArn?: string;
+    encryptionContext?: Record<string, string>;
   }): Promise<CompletedUpload> {
     const create = await this.client.send(
       new CreateMultipartUploadCommand({
         Bucket: this.bucket,
         Key: params.key,
         ...(params.kmsKeyArn
-          ? { ServerSideEncryption: 'aws:kms', SSEKMSKeyId: params.kmsKeyArn }
+          ? {
+              ServerSideEncryption: 'aws:kms',
+              SSEKMSKeyId: params.kmsKeyArn,
+              ...(params.encryptionContext
+                ? {
+                    SSEKMSEncryptionContext: Buffer.from(
+                      JSON.stringify(params.encryptionContext),
+                    ).toString('base64'),
+                  }
+                : {}),
+            }
           : {}),
         Metadata: { organisation_id: params.organisationId },
       }),

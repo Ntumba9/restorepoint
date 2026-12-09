@@ -3,7 +3,14 @@ import { Client } from 'pg';
 import type { PrismaClient, Prisma } from '@restorepoint/database';
 import { writeAuditEvent } from '@restorepoint/database';
 import type { Env } from '@restorepoint/config';
-import type { ArtifactStore, JobQueue, QueueMessage, SecretStore } from '@restorepoint/aws';
+import {
+  buildArtifactKey,
+  type ArtifactStore,
+  type JobQueue,
+  type KeyManager,
+  type QueueMessage,
+  type SecretStore,
+} from '@restorepoint/aws';
 import { classifyFailure, retryBackoffMs, type FailureCategory } from './failures.js';
 import { pgDumpMajorVersion, streamPgDump } from './pgdump.js';
 import type { BackupRequestedMessage } from '../aws.js';
@@ -12,6 +19,7 @@ export interface BackupWorkerDeps {
   prisma: PrismaClient;
   artifactStore: ArtifactStore;
   secretStore: SecretStore;
+  keyManager: KeyManager;
   backupQueue: JobQueue<BackupRequestedMessage>;
   env: Env;
   log: (event: string, fields: Record<string, unknown>) => void;
@@ -178,11 +186,20 @@ export async function runBackupJob(
       });
     });
 
-    const key = `org/${job.organisationId}/db/${instance.id}/${job.id}.dump`;
+    const key = buildArtifactKey({
+      organisationId: job.organisationId,
+      databaseInstanceId: instance.id,
+      backupJobId: job.id,
+    });
+    // ADR 0006: one platform CMK, per-organisation grant, organisation id in
+    // the encryption context so grants cannot decrypt cross-org objects.
+    const kmsKeyArn = await deps.keyManager.ensureOrgDataKey(job.organisationId);
     deps.log('dump_started', { jobId, key, sizeEstimateBytes: pre.sizeEstimateBytes });
     const upload = await deps.artifactStore.uploadStream({
       key,
       organisationId: job.organisationId,
+      kmsKeyArn: deps.env.AWS_DRIVER === 'aws' ? kmsKeyArn : undefined,
+      encryptionContext: { organisation_id: job.organisationId },
       body: streamPgDump(deps.env.PG_DUMP_BIN, {
         host: instance.host,
         port: instance.port,
@@ -191,7 +208,6 @@ export async function runBackupJob(
         databaseName: instance.databaseName,
         sslMode: instance.sslMode,
       }),
-      kmsKeyArn: deps.env.AWS_DRIVER === 'aws' ? deps.env.BACKUP_KMS_KEY_ARN : undefined,
     });
 
     // Artifact commit: artifact row, job status, audit row and the

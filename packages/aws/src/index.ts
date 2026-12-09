@@ -32,6 +32,12 @@ export interface ArtifactStore {
     organisationId: string;
     body: AsyncIterable<Uint8Array>;
     kmsKeyArn?: string;
+    /**
+     * SSE-KMS encryption context (aws:s3:...), recorded on the object. Per
+     * ADR 0006 the organisation id travels here so a KMS grant scoped to one
+     * organisation's context cannot decrypt another's objects.
+     */
+    encryptionContext?: Record<string, string>;
   }): Promise<CompletedUpload>;
 
   /** Streams an object back out for verification (full re-read). */
@@ -64,9 +70,13 @@ export interface SecretStore {
 }
 
 export interface KeyManager {
-  /** Returns the ARN of the organisation's data key, creating it on first use. */
+  /**
+   * Ensures the organisation has a KMS grant on the platform CMK scoped to
+   * its encryption context (ADR 0006), and returns the CMK ARN to upload
+   * with. Idempotent: repeated calls for one organisation reuse the grant.
+   */
   ensureOrgDataKey(organisationId: string): Promise<string>;
-  /** Schedules an organisation's data key for deletion (org teardown flow). */
+  /** Revokes the organisation's grants (crypto-shredding on org teardown). */
   scheduleOrgDataKeyDeletion(organisationId: string): Promise<void>;
 }
 
@@ -81,3 +91,4 @@ export { SecretsManagerSecretStore } from './secret-store/secrets-manager.js';
 export { FakeSecretStore } from './secret-store/fake.js';
 export { KmsKeyManager } from './key-manager/kms.js';
 export { FakeKeyManager } from './key-manager/fake.js';
+export { buildArtifactKey, QUARANTINE_PREFIX } from './artifact-store/keys.js';

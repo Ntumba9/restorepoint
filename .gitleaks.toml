@@ -1,0 +1,17 @@
+title = "RestorePoint gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Integration-test fakes and documented placeholders"
+regexes = [
+  '''itest-[a-z-]+''',
+  '''itest-fake-[a-z-]+''',
+  '''change-me''',
+  '''correct horse battery''',
+]
+paths = [
+  '''apps/.*/test/.*''',
+  '''packages/.*/test/.*''',
+]

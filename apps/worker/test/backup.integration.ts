@@ -22,7 +22,12 @@ import { join } from 'node:path';
 import { Client } from 'pg';
 import { loadEnv } from '@restorepoint/config';
 import { createPrismaClient, type PrismaClient } from '@restorepoint/database';
-import { FakeArtifactStore, FakeJobQueue, FakeSecretStore } from '@restorepoint/aws';
+import {
+  FakeArtifactStore,
+  FakeJobQueue,
+  FakeKeyManager,
+  FakeSecretStore,
+} from '@restorepoint/aws';
 import { runBackupJob, type BackupWorkerDeps } from '../src/backup/run-backup-job.js';
 import { recoverStaleJobs } from '../src/backup/recovery.js';
 import { publishPendingOutboxEvents } from '../src/outbox/dispatcher.js';
@@ -138,10 +143,12 @@ async function main(): Promise<void> {
   const backupQueue = new FakeJobQueue<BackupRequestedMessage>(50);
   const verificationQueue = new FakeJobQueue<VerificationRequestedMessage>(50);
   const secretStore = new FakeSecretStore();
+  const keyManager = new FakeKeyManager();
   const deps: BackupWorkerDeps = {
     prisma,
     artifactStore,
     secretStore,
+    keyManager,
     backupQueue,
     env,
     log: () => undefined,
@@ -276,6 +283,23 @@ async function main(): Promise<void> {
       writeFileSync(dumpPath, bytes);
       const listing = execFileSync(PG_RESTORE_BIN, ['--list', dumpPath], { encoding: 'utf8' });
       check('pg_restore --list reads the archive', listing.includes('big_table'));
+
+      // ADR 0006 wiring: the upload carried the organisation id as its
+      // SSE-KMS encryption context, and the org has a grant on the platform key.
+      const encryption = artifactStore.getEncryption(artifact.s3Key);
+      check(
+        'encryption context carries the organisation id',
+        encryption?.encryptionContext?.organisation_id === orgId,
+        JSON.stringify(encryption?.encryptionContext),
+      );
+      check(
+        'organisation grant ensured on the platform key',
+        keyManager.grantedOrganisations().includes(orgId),
+      );
+      check(
+        'artifact records its kms key',
+        typeof artifact.kmsKeyId === 'string' && artifact.kmsKeyId.length > 0,
+      );
     }
 
     const verificationEvent = await platformPrisma.outboxEvent.findFirst({

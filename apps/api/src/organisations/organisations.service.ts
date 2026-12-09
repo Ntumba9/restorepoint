@@ -24,6 +24,47 @@ export class OrganisationsService {
     });
   }
 
+  /**
+   * Storage usage for the current organisation: artifact count and bytes,
+   * plus a per-instance breakdown. Read from the platform database (the
+   * artifact ledger), not from S3 calls, so it is free and instant.
+   */
+  async getStorage(user: SessionUser) {
+    return withOrganisationContext(this.prisma.db, user, async (tx) => {
+      const jobs = await tx.backupJob.findMany({
+        where: { organisationId: user.organisationId, artifact: { isNot: null } },
+        select: {
+          databaseInstanceId: true,
+          databaseInstance: { select: { name: true } },
+          artifact: { select: { sizeBytes: true, uploadedAt: true } },
+        },
+      });
+      let totalBytes = 0;
+      const byInstance = new Map<string, { name: string; artifacts: number; bytes: number }>();
+      for (const job of jobs) {
+        if (!job.artifact) continue;
+        const size = Number(job.artifact.sizeBytes);
+        totalBytes += size;
+        const entry = byInstance.get(job.databaseInstanceId) ?? {
+          name: job.databaseInstance.name,
+          artifacts: 0,
+          bytes: 0,
+        };
+        entry.artifacts += 1;
+        entry.bytes += size;
+        byInstance.set(job.databaseInstanceId, entry);
+      }
+      return {
+        totalArtifacts: jobs.length,
+        totalBytes,
+        byInstance: [...byInstance.entries()].map(([id, entry]) => ({
+          databaseInstanceId: id,
+          ...entry,
+        })),
+      };
+    });
+  }
+
   async listMembers(user: SessionUser) {
     return withOrganisationContext(this.prisma.db, user, async (tx) => {
       const members = await tx.membership.findMany({

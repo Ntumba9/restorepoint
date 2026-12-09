@@ -5,6 +5,7 @@ interface StoredObject {
   bytes: Buffer;
   versionId: number;
   kmsKeyArn?: string;
+  encryptionContext?: Record<string, string>;
 }
 
 /**
@@ -31,6 +32,7 @@ export class FakeArtifactStore implements ArtifactStore {
     organisationId: string;
     body: AsyncIterable<Uint8Array>;
     kmsKeyArn?: string;
+    encryptionContext?: Record<string, string>;
   }): Promise<CompletedUpload> {
     const hash = createHash('sha256');
     const parts: Buffer[] = [];
@@ -53,6 +55,7 @@ export class FakeArtifactStore implements ArtifactStore {
       bytes: Buffer.concat(parts),
       versionId: this.versionCounter,
       kmsKeyArn: params.kmsKeyArn,
+      encryptionContext: params.encryptionContext,
     });
     return {
       artifact: { bucket: this.bucket, key: params.key, versionId: String(this.versionCounter) },
@@ -87,6 +90,16 @@ export class FakeArtifactStore implements ArtifactStore {
     this.objects.set(this.fullKey(quarantineKey), { ...stored, versionId: this.versionCounter });
     this.objects.delete(sourceKey);
     return { bucket: this.bucket, key: quarantineKey, versionId: String(this.versionCounter) };
+  }
+
+  /** Test introspection: encryption settings recorded on a stored object. */
+  getEncryption(
+    key: string,
+  ): { kmsKeyArn?: string; encryptionContext?: Record<string, string> } | undefined {
+    const stored = this.objects.get(this.fullKey(key));
+    return stored
+      ? { kmsKeyArn: stored.kmsKeyArn, encryptionContext: stored.encryptionContext }
+      : undefined;
   }
 
   /** Test introspection: raw bytes of a stored object. */

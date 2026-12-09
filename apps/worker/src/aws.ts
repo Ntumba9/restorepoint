@@ -1,12 +1,15 @@
 import {
   FakeArtifactStore,
   FakeJobQueue,
+  FakeKeyManager,
   FakeSecretStore,
+  KmsKeyManager,
   S3ArtifactStore,
   SecretsManagerSecretStore,
   SqsJobQueue,
   type ArtifactStore,
   type JobQueue,
+  type KeyManager,
   type SecretStore,
 } from '@restorepoint/aws';
 import type { Env } from '@restorepoint/config';
@@ -24,6 +27,7 @@ export interface AwsDrivers {
   backupQueue: JobQueue<BackupRequestedMessage>;
   verificationQueue: JobQueue<VerificationRequestedMessage>;
   secretStore: SecretStore;
+  keyManager: KeyManager;
 }
 
 /**
@@ -38,12 +42,19 @@ export function buildAwsDrivers(env: Env): AwsDrivers {
       backupQueue: new FakeJobQueue<BackupRequestedMessage>(),
       verificationQueue: new FakeJobQueue<VerificationRequestedMessage>(),
       secretStore: new FakeSecretStore(),
+      keyManager: new FakeKeyManager(),
     };
   }
   const clientConfig = { region: env.AWS_REGION, endpoint: env.AWS_ENDPOINT_URL };
   if (!env.SQS_BACKUP_QUEUE_URL || !env.SQS_VERIFICATION_QUEUE_URL) {
     throw new Error(
       'SQS_BACKUP_QUEUE_URL and SQS_VERIFICATION_QUEUE_URL are required when AWS_DRIVER=aws',
+    );
+  }
+  const platformKeyArn = env.BACKUP_KMS_KEY_ARN;
+  if (!platformKeyArn) {
+    throw new Error(
+      'BACKUP_KMS_KEY_ARN is required when AWS_DRIVER=aws (Terraform creates the platform CMK)',
     );
   }
   return {
@@ -54,5 +65,6 @@ export function buildAwsDrivers(env: Env): AwsDrivers {
       clientConfig,
     ),
     secretStore: new SecretsManagerSecretStore(clientConfig),
+    keyManager: new KmsKeyManager(platformKeyArn, clientConfig),
   };
 }

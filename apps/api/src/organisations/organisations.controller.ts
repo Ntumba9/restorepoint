@@ -16,6 +16,11 @@ export class OrganisationsController {
     return this.organisations.getCurrent(user);
   }
 
+  @Get('current/storage')
+  getStorage(@CurrentUser() user: SessionUser) {
+    return this.organisations.getStorage(user);
+  }
+
   @Get('current/members')
   @Roles(Role.VIEWER)
   listMembers(@CurrentUser() user: SessionUser) {

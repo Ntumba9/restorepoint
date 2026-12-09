@@ -2,7 +2,7 @@
 
 Cloud backup, infrastructure resilience and disaster recovery platform for business-critical databases.
 
-**Status: Phase 4 complete: the backup engine runs end to end.** Database instance registration with live connection checks, a transactional outbox feeding SQS, and a backup worker that claims jobs, pre-flights the source, streams `pg_dump` through a multipart upload with incremental SHA-256, and commits the artifact in one transaction, with heartbeats, retry/backoff and crash re-drive. Built on the Phase 3 foundations: Prisma schema and migrations, row-level security, authentication (register/login/rotating refresh, argon2id), organisations with RBAC, append-only audit trail, structured logging. The restore engine and dashboard are not built yet. See [docs/roadmap.md](docs/roadmap.md) for the phased plan and the phase acceptance docs ([Phase 1](docs/phase-1-acceptance.md), [Phase 2](docs/phase-2-acceptance.md), [Phase 3](docs/phase-3-acceptance.md), [Phase 4](docs/phase-4-acceptance.md)) for what each delivered and how it was verified.
+**Status: Phase 5 complete: encryption wiring, storage metrics, Terraform and CI.** Artifacts upload with per-organisation SSE-KMS encryption contexts (ADR 0006), the s3 bucket module (versioning, TLS-only and KMS-only policy, lifecycle and partial-upload cleanup) passes terraform validate, and CI runs gitleaks plus static gates. The KMS isolation property and the lifecycle rules are untested until real AWS (Phase 8) and are labelled as such. Previously: the backup engine runs end to end. Database instance registration with live connection checks, a transactional outbox feeding SQS, and a backup worker that claims jobs, pre-flights the source, streams `pg_dump` through a multipart upload with incremental SHA-256, and commits the artifact in one transaction, with heartbeats, retry/backoff and crash re-drive. Built on the Phase 3 foundations: Prisma schema and migrations, row-level security, authentication (register/login/rotating refresh, argon2id), organisations with RBAC, append-only audit trail, structured logging. The restore engine and dashboard are not built yet. See [docs/roadmap.md](docs/roadmap.md) for the phased plan and the phase acceptance docs ([Phase 1](docs/phase-1-acceptance.md), [Phase 2](docs/phase-2-acceptance.md), [Phase 3](docs/phase-3-acceptance.md), [Phase 4](docs/phase-4-acceptance.md), [Phase 5](docs/phase-5-acceptance.md)) for what each delivered and how it was verified.
 
 ## Problem statement
 
@@ -63,6 +63,7 @@ Design documentation:
 | [docs/phase-2-acceptance.md](docs/phase-2-acceptance.md)       | Phase 2 acceptance criteria, verification record and limits  |
 | [docs/phase-3-acceptance.md](docs/phase-3-acceptance.md)       | Phase 3 acceptance criteria, verification record and limits  |
 | [docs/phase-4-acceptance.md](docs/phase-4-acceptance.md)       | Phase 4 acceptance criteria, verification record and limits  |
+| [docs/phase-5-acceptance.md](docs/phase-5-acceptance.md)       | Phase 5 acceptance criteria, verification record and limits  |
 | [docs/adr/](docs/adr/)                                         | Architecture Decision Records                                |
 
 ## Technology stack
@@ -138,6 +139,7 @@ API surface so far:
 - `GET /v1/database-instances` and `/:id` plus `POST /:id/check` - list, read and re-check connectivity
 - `POST /v1/database-instances/:id/backups` - request a backup; honours the `Idempotency-Key` header; one active job per instance
 - `GET /v1/backup-jobs` and `/v1/backup-jobs/:id` - job status, failure category and, once committed, artifact checksum and size
+- `GET /v1/organisations/current/storage` - artifact count, total bytes and per-instance breakdown from the artifact ledger
 
 ## Running tests
 
@@ -145,7 +147,7 @@ API surface so far:
 npm run test:integration
 ```
 
-Four integration suites run against an embedded PostgreSQL (a real Postgres binary with the actual migrations applied, no mocks): RLS isolation and audit append-only (8 checks), the auth/RBAC flow against a live API (16 checks), instance registration and backup intent against a live API with a real second Postgres as the source (22 checks), and the backup engine end to end with a real `pg_dump`, crash re-drive and failure-path coverage (28 checks). The backup suite needs a `pg_dump` matching the embedded server major version (`PG_DUMP_BIN`); without one it skips the dump checks loudly instead of pretending. The static gates are `npm run typecheck`, `npm run lint` and `npm run format:check`.
+Four integration suites run against an embedded PostgreSQL (a real Postgres binary with the actual migrations applied, no mocks): RLS isolation and audit append-only (8 checks), the auth/RBAC flow against a live API (16 checks), instance registration and backup intent against a live API with a real second Postgres as the source (25 checks), and the backup engine end to end with a real `pg_dump`, crash re-drive and failure-path coverage (31 checks). The backup suite needs a `pg_dump` matching the embedded server major version (`PG_DUMP_BIN`); without one it skips the dump checks loudly instead of pretending. The static gates are `npm run typecheck`, `npm run lint` and `npm run format:check`.
 
 ## AWS deployment
 
