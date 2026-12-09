@@ -27,13 +27,13 @@ async function main(): Promise<void> {
   const platformPg = new EmbeddedPostgres({
     databaseDir: '/tmp/rp-pgdata-inst-platform',
     user: 'restorepoint',
-    password: 'restorepoint',
+    password: 'itest-fake-platform-password',
     port: PLATFORM_PORT,
   });
   const sourcePg = new EmbeddedPostgres({
     databaseDir: '/tmp/rp-pgdata-inst-source',
     user: 'sourceadmin',
-    password: 'sourcepw',
+    password: 'itest-fake-source-password',
     port: SOURCE_PORT,
   });
   await platformPg.initialise();
@@ -41,8 +41,15 @@ async function main(): Promise<void> {
   await sourcePg.initialise();
   await sourcePg.start();
 
-  const databaseUrl = `postgresql://restorepoint:restorepoint@localhost:${PLATFORM_PORT}/postgres`;
-  const admin = new Client({ connectionString: databaseUrl });
+  const platformAuth = { user: 'restorepoint', password: 'itest-fake-platform-password' };
+  const databaseUrl = `postgresql://${platformAuth.user}:${platformAuth.password}@localhost:${PLATFORM_PORT}/postgres`;
+  const admin = new Client({
+    host: 'localhost',
+    port: PLATFORM_PORT,
+    database: 'postgres',
+    user: platformAuth.user,
+    password: platformAuth.password,
+  });
   await admin.connect();
   const migrationsDir = join(ROOT, 'packages/database/prisma/migrations');
   for (const file of readdirSync(migrationsDir).sort()) {
@@ -102,7 +109,7 @@ async function main(): Promise<void> {
     const register = await call('POST', '/auth/register', {
       email: 'owner@test.dev',
       name: 'Owner',
-      password: 'owner-password-123',
+      password: 'itest-owner-password',
       organisationName: 'Test Org',
     });
     const token = register.body.accessToken as string;
@@ -114,7 +121,7 @@ async function main(): Promise<void> {
     const register2 = await call('POST', '/auth/register', {
       email: 'viewer@test.dev',
       name: 'Viewer',
-      password: 'viewer-password-123',
+      password: 'itest-viewer-password',
       organisationName: 'Other Org',
     });
     const viewerToken = register2.body.accessToken as string;
@@ -135,7 +142,7 @@ async function main(): Promise<void> {
       port: SOURCE_PORT,
       databaseName: 'postgres',
       username: 'sourceadmin',
-      password: 'sourcepw',
+      password: 'itest-fake-source-password',
       sslMode: 'disable',
       environmentTag: 'production',
     };
@@ -151,7 +158,10 @@ async function main(): Promise<void> {
       String(created.body.status),
     );
     const instanceId = created.body.id as string;
-    check('password never appears in response', !JSON.stringify(created.body).includes('sourcepw'));
+    check(
+      'password never appears in response',
+      !JSON.stringify(created.body).includes('itest-fake-source-password'),
+    );
 
     // Password is not in the platform database; only a secret reference is.
     const raw = await admin.query(
@@ -159,7 +169,7 @@ async function main(): Promise<void> {
       [instanceId],
     );
     const storedRow = await admin.query(
-      `SELECT count(*) AS n FROM database_instances WHERE credential_secret_ref LIKE '%sourcepw%'`,
+      `SELECT count(*) AS n FROM database_instances WHERE credential_secret_ref LIKE '%itest-fake-source-password%'`,
     );
     check('platform db stores a secret reference, not the password', storedRow.rows[0].n === '0');
     check('credential reference recorded', typeof raw.rows[0]?.credential_secret_ref === 'string');

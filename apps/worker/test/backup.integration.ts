@@ -55,6 +55,14 @@ function toolMajor(bin: string): number | null {
   }
 }
 
+function platformAuthWith(
+  auth: { user: string; password: string },
+  port: number,
+  database: string,
+) {
+  return { host: 'localhost', port, database, user: auth.user, password: auth.password };
+}
+
 async function main(): Promise<void> {
   rmSync('/tmp/rp-pgdata-backup-platform', { recursive: true, force: true });
   rmSync('/tmp/rp-pgdata-backup-source', { recursive: true, force: true });
@@ -62,13 +70,13 @@ async function main(): Promise<void> {
   const platformPg = new EmbeddedPostgres({
     databaseDir: '/tmp/rp-pgdata-backup-platform',
     user: 'restorepoint',
-    password: 'restorepoint',
+    password: 'itest-fake-platform-password',
     port: PLATFORM_PORT,
   });
   const sourcePg = new EmbeddedPostgres({
     databaseDir: '/tmp/rp-pgdata-backup-source',
     user: 'sourceadmin',
-    password: 'sourcepw',
+    password: 'itest-fake-source-password',
     port: SOURCE_PORT,
   });
   await platformPg.initialise();
@@ -77,8 +85,9 @@ async function main(): Promise<void> {
   await sourcePg.start();
 
   // Platform schema.
-  const platformUrl = `postgresql://restorepoint:restorepoint@localhost:${PLATFORM_PORT}/postgres`;
-  const admin = new Client({ connectionString: platformUrl });
+  const platformAuth = { user: 'restorepoint', password: 'itest-fake-platform-password' };
+  const platformUrl = `postgresql://${platformAuth.user}:${platformAuth.password}@localhost:${PLATFORM_PORT}/postgres`;
+  const admin = new Client(platformAuthWith(platformAuth, PLATFORM_PORT, 'postgres'));
   await admin.connect();
   const migrationsDir = join(ROOT, 'packages/database/prisma/migrations');
   for (const file of readdirSync(migrationsDir).sort()) {
@@ -86,19 +95,16 @@ async function main(): Promise<void> {
   }
   // The worker role is NOLOGIN in production; tests give it a password so the
   // worker path runs under the same least-privilege role, not the owner.
-  await admin.query(`ALTER ROLE restorepoint_worker LOGIN PASSWORD 'workerpw'`);
+  await admin.query(`ALTER ROLE restorepoint_worker LOGIN PASSWORD 'itest-fake-worker-password'`);
   await admin.end();
 
   // Source database with enough incompressible data to force multipart upload.
-  const sourceAdmin = new Client({
-    connectionString: `postgresql://sourceadmin:sourcepw@localhost:${SOURCE_PORT}/postgres`,
-  });
+  const sourceAuth = { user: 'sourceadmin', password: 'itest-fake-source-password' };
+  const sourceAdmin = new Client(platformAuthWith(sourceAuth, SOURCE_PORT, 'postgres'));
   await sourceAdmin.connect();
   await sourceAdmin.query('CREATE DATABASE appdb');
   await sourceAdmin.end();
-  const sourceDb = new Client({
-    connectionString: `postgresql://sourceadmin:sourcepw@localhost:${SOURCE_PORT}/appdb`,
-  });
+  const sourceDb = new Client(platformAuthWith(sourceAuth, SOURCE_PORT, 'appdb'));
   await sourceDb.connect();
   await sourceDb.query('CREATE TABLE big_table (id serial PRIMARY KEY, payload text)');
   await sourceDb.query(
@@ -112,7 +118,8 @@ async function main(): Promise<void> {
   const dumpToolAvailable = dumpMajor !== null && dumpMajor >= serverMajor;
 
   // Worker connects as restorepoint_worker, exercising the Phase 4 grants.
-  const workerUrl = `postgresql://restorepoint_worker:workerpw@localhost:${PLATFORM_PORT}/postgres`;
+  const workerAuth = { user: 'restorepoint_worker', password: 'itest-fake-worker-password' };
+  const workerUrl = `postgresql://${workerAuth.user}:${workerAuth.password}@localhost:${PLATFORM_PORT}/postgres`;
   const prisma: PrismaClient = createPrismaClient(workerUrl);
 
   const env = loadEnv({
@@ -144,7 +151,10 @@ async function main(): Promise<void> {
   const orgId = randomUUID();
   const userId = randomUUID();
   const instanceId = randomUUID();
-  const secretRef = await secretStore.putDatabaseCredentials('test/creds', 'sourcepw');
+  const secretRef = await secretStore.putDatabaseCredentials(
+    'test/creds',
+    'itest-fake-source-password',
+  );
   const platformPrisma = createPrismaClient(platformUrl);
   await platformPrisma.organisation.create({
     data: { id: orgId, name: 'Test Org', slug: 'test-org' },
@@ -379,7 +389,10 @@ async function main(): Promise<void> {
   check('attempts recorded', deadJob?.attempt === 3, `attempt=${deadJob?.attempt}`);
 
   // --- 6. Bad credentials: permanent failure, no retry -----------------------
-  const badSecret = await secretStore.putDatabaseCredentials('test/bad-creds', 'wrongpw');
+  const badSecret = await secretStore.putDatabaseCredentials(
+    'test/bad-creds',
+    'itest-wrong-password',
+  );
   const badInstanceId = randomUUID();
   await platformPrisma.databaseInstance.create({
     data: {
