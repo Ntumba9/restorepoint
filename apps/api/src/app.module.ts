@@ -9,6 +9,7 @@ import { HealthModule } from './health/health.module';
 import { OrganisationsModule } from './organisations/organisations.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { RestoresModule } from './restores/restores.module';
+import { SchedulesModule } from './schedules/schedules.module';
 
 const env = loadEnv(process.env);
 
@@ -29,6 +30,7 @@ const env = loadEnv(process.env);
     DatabaseInstancesModule,
     BackupJobsModule,
     RestoresModule,
+    SchedulesModule,
     OrganisationsModule,
     HealthModule,
   ],

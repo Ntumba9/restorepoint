@@ -177,7 +177,7 @@ to need more than four hours needs the variable raised. A streaming progress
 signal (bytes dumped so far) would allow a stall detector rather than a wall
 clock, and that needs the dump to report progress, which pg_dump does not do.
 
-## 6. Documentation corrected
+## 10. Documentation corrected
 
 - `README.md` no longer lists automated backup schedules as a capability. The
   data model exists; the scheduler does not.
@@ -267,14 +267,110 @@ its first refresh.
   had one; the isolation guarantee for these tables is the query filter, not the
   database. Organisation-scoped tables are the ones under RLS.
 
+## 9. Backup schedules that actually run
+
+**Found:** `backup_schedules` existed since migration 0001 and nothing executed
+it. There was no way to create one through the API, no cron validation, no time
+zone on the row, and no component that would turn a due schedule into a backup.
+README said so plainly: the data model was a placeholder.
+
+**Changed:**
+
+- Migration `0007_schedule_timezone.sql` adds `backup_schedules.timezone`
+  (NOT NULL, default `'UTC'`) and `last_run_at`, plus the worker-role policy and
+  grants the scheduler needs: `SELECT`/`UPDATE` on `backup_schedules` and
+  `INSERT` on `backup_jobs`. Before this the worker role could not see a
+  schedule at all.
+- `packages/scheduling` is a new workspace package with a five-field cron parser
+  and a next-run calculator, shared by the API (validation and the first
+  `next_run_at`) and the worker (advancing it after a slot runs). It has no
+  dependencies: offsets come from `Intl`, so the zone rules are the runtime's
+  IANA data rather than a table that goes stale.
+- Time zones are explicit and named. `+02:00` is refused: an offset silently
+  changes the firing instant when daylight saving shifts, which is the bug a
+  named zone prevents. Two daylight-saving cases are decided in code and in
+  tests: a wall-clock time that does not exist on a spring-forward day does not
+  run that day, and a time that happens twice on a fall-back day runs once, at
+  the first instant.
+- `POST /v1/database-instances/:id/schedules`, `GET` the same path,
+  `GET|PATCH|DELETE /v1/schedules/:id`, and `POST|GET /v1/retention-policies`.
+  Expressions and zones are validated at write time, so a row the scheduler
+  cannot run never reaches the table. Disabling a schedule clears `next_run_at`;
+  re-enabling recomputes it. Deleting a schedule that has backup jobs is refused
+  with a 409 rather than deleting history: disable it instead.
+- `apps/worker/src/scheduler/run-scheduler-tick.ts` executes due slots: it
+  re-reads `next_run_at` on every tick, creates the backup job and its outbox
+  row in one transaction, writes a `BACKUP_SCHEDULED` audit event, and advances
+  `next_run_at`. The job's idempotency key is `schedule:<id>:<slot>`, so a slot
+  cannot be queued twice even if two leaders overlap during a handover.
+- `apps/worker/src/scheduler/leader-lock.ts` elects one scheduler across the
+  worker fleet with a Postgres advisory lock held on a dedicated connection.
+  Every backup worker runs the loop; one leads, the rest poll for the lock. The
+  lock dies with its connection, so a killed leader is replaced within one poll
+  interval.
+
+**Proved by:**
+
+- `packages/scheduling/test/cron.unit.test.ts` (12 tests): field parsing, named
+  months and weekdays, steps, ranges, the day-of-month/day-of-week "either"
+  rule, month-end and leap-day arithmetic, both daylight-saving cases, the
+  strictly-later guarantee, and the refusals (six fields, `@daily`, out-of-range
+  values, backwards ranges, an offset used as a zone, an expression that can
+  never fire).
+- `apps/api/test/schedules.integration.ts`: create with a zone, `nextRunAt`
+  computed for 02:00 Johannesburg time, retime, disable (next run cleared),
+  re-enable, delete, delete twice, bad cron, bad zone, offset zone, unknown
+  field, VIEWER refused while still able to read, cross-organisation 404, and
+  the audit trail.
+- `apps/worker/test/scheduler.integration.ts`: one job per due slot with its
+  outbox and audit rows, a second tick doing nothing, three days of downtime
+  producing one catch-up run rather than three, a disabled schedule not running,
+  a slot skipped while the instance has an active job, a disabled instance
+  skipped, a replayed slot detected through the unique key, an unparseable
+  stored expression disabling itself instead of wedging the loop, the next run
+  landing at 03:00 New York local, and the leader lock admitting one process,
+  handing over on release, and refusing when the database is unreachable.
+
+**Still open, stated plainly:**
+
+- **What the leader lock does not cover.** The lock lives on one database
+  connection. If that connection stays open while the process is wedged (a
+  blocked event loop, a paused container that keeps its socket), no other worker
+  can lead, and schedules do not fire until the socket dies. The reverse is also
+  possible: a leader that loses its connection loses the lock while it still
+  believes it leads, and can act for up to one poll interval after another
+  worker has taken over. That is why a slot is protected by the idempotency key
+  and not by the lock alone: the lock decides who usually acts, the unique key
+  decides that a slot is queued once. This is not a distributed transaction
+  system, and the claim here is exactly-once enqueue per slot, not exactly-once
+  execution.
+- Downtime means missed runs, not replayed ones. A daily schedule whose slot
+  passed while nothing was running fires once on recovery and then resumes its
+  cadence; the missed days are not backfilled.
+- A slot is skipped, not deferred, when the instance already has an active job.
+  A long backup that overlaps the next scheduled slot means that slot does not
+  run.
+- Retention policies are attached to schedules and nothing prunes by them yet.
+  The columns exist and the API manages them; the deletion engine is a later
+  phase, and README says so.
+- Schedules are not synced to EventBridge Scheduler. `event_bridge_schedule_arn`
+  stays null, and the Terraform and LocalStack paths for it are untested.
+- The scheduler runs inside the backup worker role. If the backup fleet is
+  scaled to zero, schedules stop. That is the trade for not adding a paid
+  service, or a component that cannot be proven without an AWS account.
+- One cron dialect: five fields, lists, ranges, steps, names. No seconds, no
+  `@daily` macros, no `L`/`W`/`#`. Anything else is refused at write time with a
+  message that names the field.
+
 ## Not in this branch, and why
 
-| Item                                                     | Why not                                                           |
-| -------------------------------------------------------- | ----------------------------------------------------------------- |
-| Redis-backed rate limiting                               | new paid service                                                  |
-| Backup schedules and retention execution                 | needs a scheduler component, EventBridge or in-worker, a decision |
-| Next.js dashboard, OpenAPI document, metrics and tracing | not started; listed in the phase one audit                        |
-| Per-instance CA storage                                  | schema change; one deployment-wide bundle for now                 |
+| Item                                                     | Why not                                                                   |
+| -------------------------------------------------------- | ------------------------------------------------------------------------- |
+| Redis-backed rate limiting                               | new paid service                                                          |
+| Retention execution (pruning artifacts by policy)        | the policy is attached to a schedule; nothing deletes artifacts yet       |
+| Syncing schedules to EventBridge Scheduler               | needs an AWS account to prove it; the in-worker loop is the executed path |
+| Next.js dashboard, OpenAPI document, metrics and tracing | not started; listed in the phase one audit                                |
+| Per-instance CA storage                                  | schema change; one deployment-wide bundle for now                         |
 
 ## Verification run for this branch
 
@@ -283,9 +379,10 @@ its first refresh.
   in users, tokens and an outbox row, then applying 0006 and asserting the
   backfill, the NOT NULL, the foreign key, the outbox columns, the app-role
   grants, and that a second run is a no-op.
-- `npm run test:integration`: rls, auth (with the new 429 checks, reuse
-  detection, logout and session checks), instances, backup (with the new outbox
-  failure and lease checks), verification, restore, restores-api. The dump-dependent sections of the backup, verification and
+- `npm run test:integration`: migrations, rls, auth (with the new 429 checks,
+  reuse detection, logout and session checks), schedules, instances, scheduler,
+  backup (with the new outbox failure and lease checks), verification, restore,
+  restores-api. The dump-dependent sections of the backup, verification and
   restore suites skip locally because the workstation has PostgreSQL 14 client
   tools against a server major of 19; CI runs them with matching tools.
 - CI on the branch is the authoritative run; the link is in the pull request.
