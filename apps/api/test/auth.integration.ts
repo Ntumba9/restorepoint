@@ -41,6 +41,10 @@ async function main(): Promise<void> {
   process.env.JWT_SECRET = 'integration-test-secret-integration-test-secret';
   process.env.API_PORT = String(API_PORT);
   process.env.AWS_DRIVER = 'fake';
+  // Low limit so the rate-limit check below is deterministic; every other
+  // request in this suite stays well inside it.
+  process.env.AUTH_RATE_LIMIT_MAX = '5';
+  process.env.AUTH_RATE_LIMIT_WINDOW_MS = '60000';
   const { spawn } = await import('node:child_process');
   const api = spawn('node', [join(ROOT, 'apps/api/dist/main.js')], {
     env: { ...process.env },
@@ -70,6 +74,7 @@ async function main(): Promise<void> {
     return {
       status: res.status,
       body: (await res.json().catch(() => ({}))) as Record<string, unknown>,
+      headers: Object.fromEntries(res.headers.entries()),
     };
   };
   const get = async (path: string, headers: Record<string, string> = {}) => {
@@ -228,6 +233,21 @@ async function main(): Promise<void> {
       'audit: auth.login_failed written for wrong password',
       (actions['auth.login_failed'] ?? 0) >= 1,
     );
+    // Rate limiting: a burst of failed logins must stop being answered.
+    let limited = 0;
+    let retryAfter = '';
+    for (let i = 0; i < 10; i += 1) {
+      const attempt = await post('/auth/login', {
+        email: 'ownera@example.com',
+        password: 'wrong-password',
+      });
+      if (attempt.status === 429) {
+        limited += 1;
+        retryAfter = String(attempt.headers['retry-after'] ?? '');
+      }
+    }
+    check('burst of failed logins is rate limited with 429', limited > 0, `limited=${limited}`);
+    check('429 carries a Retry-After header', Number(retryAfter) > 0, `retry-after=${retryAfter}`);
   } finally {
     api.kill('SIGINT');
     await admin.end();

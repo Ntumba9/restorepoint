@@ -15,6 +15,10 @@ async function bootstrap(): Promise<void> {
     new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }),
   );
   app.useGlobalFilters(new HttpExceptionFilter());
+  // One hop of load balancer in front of the API: without this every request
+  // carries the balancer's address and the auth rate limiter would put all
+  // callers in one bucket.
+  app.getHttpAdapter().getInstance().set('trust proxy', 1);
   app.enableShutdownHooks();
   await app.listen(env.API_PORT);
 }

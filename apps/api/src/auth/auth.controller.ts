@@ -1,9 +1,11 @@
-import { Body, Controller, HttpCode, Ip, Post } from '@nestjs/common';
+import { Body, Controller, HttpCode, Ip, Post, UseGuards } from '@nestjs/common';
+import { AuthRateLimitGuard } from '../common/rate-limit.guard';
 import { AuthService } from './auth.service';
 import { AuthTokens } from './auth.types';
 import { LoginDto, RefreshDto, RegisterDto } from './dto';
 
 @Controller('auth')
+@UseGuards(AuthRateLimitGuard)
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
