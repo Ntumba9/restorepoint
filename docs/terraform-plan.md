@@ -1,6 +1,6 @@
 # Terraform Infrastructure Plan
 
-Status: Phase 1 plan. **Nothing has been provisioned, applied or validated against AWS.** Cost figures are order-of-magnitude estimates from public AWS pricing, not quotes; verify in the AWS Pricing Calculator before provisioning anything.
+Status: Phase 1 plan, implemented in Phase 8 (see [phase-8-acceptance.md](phase-8-acceptance.md)). **Nothing has been provisioned, planned or applied against AWS.** Cost figures are order-of-magnitude estimates from public AWS pricing, not quotes; verify in the AWS Pricing Calculator before provisioning anything.
 
 ## Layout
 

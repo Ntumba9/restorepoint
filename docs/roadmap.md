@@ -1,6 +1,6 @@
 # RestorePoint Implementation Roadmap
 
-Status: Phase 7 of 14 complete. Phases 1-7 are implemented and covered by integration tests; Phases 8-14 remain. Each phase lists scope, exit criteria, and the acceptance criteria for entering the next phase. Phases are sequential by design; overlap happens only when a phase's exit criteria are met.
+Status: Phase 8 of 14 complete. Phases 1-7 are implemented and covered by integration tests; Phase 8 is written and validated but never applied against AWS (no account attached); Phases 9-14 remain. Each phase lists scope, exit criteria, and the acceptance criteria for entering the next phase. Phases are sequential by design; overlap happens only when a phase's exit criteria are met.
 
 ## Phase 1 — Architecture and technical specification ✅ (this deliverable)
 
@@ -37,7 +37,7 @@ Exit criteria: deliberately corrupted artifact is caught and quarantined (test);
 Scope: restore request/approval flow (four-eyes), isolated target provisioning, pre-restore checksum re-check, `pg_restore` execution, post-restore verification (row counts, schema integrity, smoke queries), RTO measurement, restore audit trail.
 Exit criteria: full drill on a seeded database: backup -> verify -> restore -> verify -> READY, with RTO/RPO recorded; corrupt-artifact restore aborts before touching a target; self-approval blocked except audited OWNER break-glass.
 
-## Phase 8 — Terraform infrastructure
+## Phase 8 — Terraform infrastructure ✅ (validated, not applied)
 
 Scope: implement modules per [terraform-plan.md](terraform-plan.md) (networking, security, iam, s3, rds, queues, compute, monitoring), dev environment, remote state with locking, module decision documentation.
 Exit criteria: `terraform validate`/`fmt` clean in CI; dev `plan` reviewed; dev `apply` succeeds (if an AWS account is available — otherwise plan-only, honestly marked); every cost-bearing resource listed with an estimate; state locking proven by concurrent-plan test.

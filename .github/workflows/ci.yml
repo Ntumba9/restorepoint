@@ -47,3 +47,51 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run format:check
+
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.10.5'
+      - name: terraform fmt
+        run: terraform fmt -check -recursive infra/terraform
+      # validate only: it needs no credentials and no backend. A real plan
+      # needs an AWS account, so it lives in the optional job below.
+      - name: terraform validate
+        run: |
+          set -euo pipefail
+          for dir in infra/terraform/bootstrap infra/terraform/modules/* infra/terraform/environments/*; do
+            echo "::group::$dir"
+            (cd "$dir" && terraform init -backend=false -input=false -no-color > /dev/null && terraform validate -no-color)
+            echo "::endgroup::"
+          done
+
+  # Runs only once a plan role is configured on the repository (variable
+  # AWS_PLAN_ROLE_ARN) and the state buckets exist. Until then it is skipped,
+  # which is the honest state: no AWS account is attached to this repo.
+  terraform-plan:
+    runs-on: ubuntu-latest
+    if: ${{ vars.AWS_PLAN_ROLE_ARN != '' }}
+    permissions:
+      id-token: write
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [dev, prod]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: eu-west-1
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.10.5'
+      - name: terraform plan
+        working-directory: infra/terraform/environments/${{ matrix.environment }}
+        run: |
+          terraform init -input=false -no-color
+          terraform plan -input=false -no-color -out=tfplan
