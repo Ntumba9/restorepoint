@@ -1,0 +1,4 @@
+
+# Generated from the application by npm run openapi:generate; its formatting is
+# the generator output the conformance test compares against.
+docs/openapi.json
