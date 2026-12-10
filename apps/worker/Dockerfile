@@ -16,7 +16,7 @@
 # major need an image built against that client version; the build asserts the
 # tools are present so a wrong base image fails here rather than at backup time.
 
-FROM node:20-bookworm-slim AS build
+FROM node:25-bookworm-slim AS build
 WORKDIR /app
 ENV npm_config_update_notifier=false
 RUN apt-get update \
@@ -39,7 +39,7 @@ COPY packages packages
 COPY apps/worker apps/worker
 RUN npm run build:packages && npm run build --workspace apps/worker
 
-FROM node:20-bookworm-slim AS runtime
+FROM node:25-bookworm-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 # The npm bundled in the node image ships a vulnerable cross-spawn; npm 11 is
