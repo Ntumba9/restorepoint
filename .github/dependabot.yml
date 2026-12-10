@@ -1,0 +1,45 @@
+# Dependabot keeps the pins that matter current. Every update arrives as a
+# pull request that runs the full ci workflow, so a bad bump fails before it
+# reaches main.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # One pull request per ecosystem family keeps review tractable: the
+      # AWS SDK packages must move together, and the Nest packages likewise.
+      aws-sdk:
+        patterns:
+          - '@aws-sdk/*'
+      nest:
+        patterns:
+          - '@nestjs/*'
+      dev-dependencies:
+        dependency-type: development
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: docker
+    directory: /apps/api
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+
+  - package-ecosystem: docker
+    directory: /apps/worker
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+
+  - package-ecosystem: terraform
+    directory: /infra/terraform/modules/compute
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3

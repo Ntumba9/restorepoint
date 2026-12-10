@@ -1,0 +1,96 @@
+name: deploy
+
+# Manual, approval-gated deployment. NOTHING IN THIS WORKFLOW HAS EVER RUN:
+# the repository has no AWS account attached, so the gated steps have never
+# executed (docs/phase-9-acceptance.md says so rather than implying otherwise).
+#
+# What it does, in order:
+#   1. Assumes an AWS role through OIDC. No long-lived AWS keys are stored.
+#   2. Builds the API and worker images from this commit and pushes them to ECR.
+#   3. Prints the image references to set in the environment's Terraform
+#      variables (api_image, worker_image) and stops there.
+#
+# It does not apply Terraform and it does not run database migrations: both are
+# deliberate, reviewed operator steps (infra/terraform/README.md). A migrate
+# task definition does not exist yet; until it does, `prisma migrate deploy`
+# runs as a one-off ECS task started by the operator.
+#
+# Approval gate: the prod path binds to the `production` GitHub environment.
+# That environment must be created with required reviewers in
+# Settings -> Environments; without them the job runs unattended, so the gate
+# is a repository setting, not something this file can enforce on its own.
+#
+# Required repository configuration (Settings -> Variables):
+#   AWS_DEPLOY_ROLE_ARN   role to assume for deploys
+#   ECR_REPOSITORY_PREFIX e.g. restorepoint-prod (repositories <prefix>-api,
+#                         <prefix>-worker)
+# Until AWS_DEPLOY_ROLE_ARN exists the job is skipped, which is the honest
+# state of a repository with no AWS account.
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        type: choice
+        options: [dev, prod]
+      confirm:
+        description: Type deploy to confirm
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    if: ${{ vars.AWS_DEPLOY_ROLE_ARN != '' && inputs.confirm == 'deploy' }}
+    environment: ${{ inputs.environment == 'prod' && 'production' || 'dev' }}
+    env:
+      AWS_REGION: eu-west-1
+      ECR_PREFIX: ${{ vars.ECR_REPOSITORY_PREFIX }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: explain why nothing ran
+        if: ${{ vars.AWS_DEPLOY_ROLE_ARN == '' }}
+        run: |
+          echo '::notice::No AWS_DEPLOY_ROLE_ARN variable is set, so this workflow skipped its deploy job. See docs/phase-9-acceptance.md.'
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+
+      - name: build and push images
+        run: |
+          set -euo pipefail
+          registry='${{ steps.ecr.outputs.registry }}'
+          for app in api worker; do
+            image="${registry}/${ECR_PREFIX}-${app}:${GITHUB_SHA}"
+            docker build --file "apps/${app}/Dockerfile" --tag "$image" .
+            docker push "$image"
+            echo "${app}_image=$image" >> "$GITHUB_ENV"
+          done
+          {
+            echo '### Images published'
+            echo
+            echo "- api_image = \`${api_image}\`"
+            echo "- worker_image = \`${worker_image}\`"
+            echo
+            echo 'Set these in the environment Terraform variables, review the plan, then apply.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: record what still has to happen
+        run: |
+          echo '::notice::Images pushed. Terraform apply and the migration task remain manual, reviewed steps.'

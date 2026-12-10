@@ -36,6 +36,9 @@ const SYSTEM_SCHEMAS = ['pg_catalog', 'information_schema'];
 export function parseArchiveToc(entries: string[]): TocObject[] {
   const objects: TocObject[] = [];
   for (const entry of entries) {
+    // pg_restore writes a comment header (archive time, dbname, TOC count)
+    // before the entries; those lines are not objects.
+    if (entry.trimStart().startsWith(';')) continue;
     const afterId = entry.includes('; ') ? entry.slice(entry.indexOf('; ') + 2) : entry;
     const tokens = afterId.split(/\s+/).filter((token) => token.length > 0);
     if (tokens.length < 6) continue;

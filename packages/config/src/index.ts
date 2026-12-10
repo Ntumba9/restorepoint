@@ -16,8 +16,14 @@ const envSchema = z.object({
 
   AWS_REGION: z.string().default('eu-west-1'),
   // LocalStack endpoint for local development; must be unset in production so
-  // the SDK uses real AWS endpoints.
-  AWS_ENDPOINT_URL: z.string().url().optional(),
+  // the SDK uses real AWS endpoints. http(s) only: the SDK rejects anything
+  // else, and `z.string().url()` alone would accept `localhost:4566`, which
+  // parses as a URL with the scheme `localhost`.
+  AWS_ENDPOINT_URL: z
+    .string()
+    .url()
+    .refine((value) => /^https?:\/\//.test(value), 'AWS_ENDPOINT_URL must be an http(s) URL')
+    .optional(),
 
   BACKUP_BUCKET_NAME: z.string().default('restorepoint-backups-dev'),
   BACKUP_KMS_KEY_ARN: z.string().optional(),

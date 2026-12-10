@@ -2,7 +2,7 @@
 
 Cloud backup, infrastructure resilience and disaster recovery platform for business-critical databases.
 
-**Status: Phase 8 complete: Terraform infrastructure.** The whole platform is described in Terraform: VPC with public and private subnets across two AZs, a platform CMK, per-process IAM task roles, the artifact bucket, three job queues with dead-letter queues, the platform database (plus a separate restore-only instance in prod), an ECS cluster with gated services, and monitoring that alarms on dead-letter depth and on the failure signals the workers emit. Two environments with separate state and S3 native lock files. `terraform fmt` and `terraform validate` pass on every configuration and run in CI; **nothing has been planned or applied against AWS, because no account is attached**, and that is stated in the acceptance doc rather than implied. Built on Phases 1-7: the restore engine (four-eyes approval, isolated targets, pre-restore checksum, post-restore verification, measured RTO), backup verification (checksum, archive structure, quarantine, verified-only RPO), the backup engine, per-organisation SSE-KMS encryption contexts (ADR 0006), and the Phase 3 foundations (Prisma migrations, row-level security, auth, RBAC, append-only audit trail). The dashboard is not built yet. See [docs/roadmap.md](docs/roadmap.md) and the acceptance docs ([Phase 1](docs/phase-1-acceptance.md) through [Phase 8](docs/phase-8-acceptance.md)) for what each delivered and how it was verified.
+**Status: Phase 9 complete: CI/CD automation.** Every push to `main` and every pull request runs secret scanning, typecheck, lint, format checking, unit tests, the seven integration suites against a real PostgreSQL, both Docker image builds with container scans, dependency scanning and Terraform validation. Two things are deliberately not claimed: the Docker images have never been built outside GitHub Actions (the development sandbox has no Docker daemon), and the deploy workflow has never run, because no AWS account is attached. Behind the pipeline sits Phase 8: the whole platform is described in Terraform: VPC with public and private subnets across two AZs, a platform CMK, per-process IAM task roles, the artifact bucket, three job queues with dead-letter queues, the platform database (plus a separate restore-only instance in prod), an ECS cluster with gated services, and monitoring that alarms on dead-letter depth and on the failure signals the workers emit. Two environments with separate state and S3 native lock files. `terraform fmt` and `terraform validate` pass on every configuration and run in CI; **nothing has been planned or applied against AWS, because no account is attached**, and that is stated in the acceptance doc rather than implied. Built on Phases 1-7: the restore engine (four-eyes approval, isolated targets, pre-restore checksum, post-restore verification, measured RTO), backup verification (checksum, archive structure, quarantine, verified-only RPO), the backup engine, per-organisation SSE-KMS encryption contexts (ADR 0006), and the Phase 3 foundations (Prisma migrations, row-level security, auth, RBAC, append-only audit trail). The dashboard is not built yet. See [docs/roadmap.md](docs/roadmap.md) and the acceptance docs ([Phase 1](docs/phase-1-acceptance.md) through [Phase 9](docs/phase-9-acceptance.md)) for what each delivered and how it was verified.
 
 ## Problem statement
 
@@ -67,6 +67,7 @@ Design documentation:
 | [docs/phase-6-acceptance.md](docs/phase-6-acceptance.md)       | Phase 6 acceptance criteria, verification record and limits  |
 | [docs/phase-7-acceptance.md](docs/phase-7-acceptance.md)       | Phase 7 acceptance criteria, verification record and limits  |
 | [docs/phase-8-acceptance.md](docs/phase-8-acceptance.md)       | Phase 8 acceptance criteria, verification record and limits  |
+| [docs/phase-9-acceptance.md](docs/phase-9-acceptance.md)       | Phase 9 acceptance criteria, verification record and limits  |
 | [infra/terraform/README.md](infra/terraform/README.md)         | Infrastructure decisions, plan procedure, cost estimates     |
 | [docs/adr/](docs/adr/)                                         | Architecture Decision Records                                |
 
@@ -155,10 +156,19 @@ API surface so far:
 ## Running tests
 
 ```bash
+npm run test:unit
 npm run test:integration
 ```
 
+The unit tests (`npm run test:unit`, `node --test` through `tsx`) cover the environment contract, the backup failure and retry-backoff policy and the `pg_restore --list` parser: 23 checks, no database and no AWS access needed.
+
 Seven integration suites run against an embedded PostgreSQL (a real Postgres binary with the actual migrations applied, no mocks): RLS isolation and audit append-only (8 checks), the auth/RBAC flow against a live API (16 checks), instance registration and backup intent against a live API with a real second Postgres as the source (25 checks), the backup engine end to end with a real `pg_dump`, crash re-drive and failure-path coverage (31 checks), the verification engine with deliberate corruption, quarantine and verified-only restorability (25 checks), the restore engine's full drill (backup, verify, restore into an isolated target, verify, READY with RTO) plus corrupt, deleted, unverified and unusable artifacts and a re-driven crash (36 checks), and the restore approval flow against a live API: four-eyes, break-glass, rejection, RBAC and cross-organisation isolation (28 checks). The dump and restore suites need `pg_dump` and `pg_restore` matching the embedded server major version (`PG_DUMP_BIN`, `PG_RESTORE_BIN`); without them the dump checks skip loudly instead of pretending. The static gates are `npm run typecheck`, `npm run lint` and `npm run format:check`.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every push to `main` and every pull request: secret scanning (gitleaks plus a credential-pattern grep), typecheck, lint and format checks, the unit tests, the seven integration suites against PostgreSQL 19 with a matching `pg_dump`/`pg_restore`, both Docker image builds with a container smoke test and Trivy scans, dependency scanning, and Terraform `fmt`/`validate`. Every job runs on GitHub-hosted runners with no paid service, so the pipeline costs nothing to keep green.
+
+`.github/workflows/deploy.yml` is manual only: it requires the operator to type `deploy`, binds the prod path to the `production` environment, assumes an AWS role through OIDC and pushes images to ECR. It has never run, because no AWS account is attached, and the merge-blocking branch protection and required reviewers are repository settings that are not applied yet. [docs/phase-9-acceptance.md](docs/phase-9-acceptance.md) records exactly what was exercised and what was not.
 
 ## AWS deployment
 

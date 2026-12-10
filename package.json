@@ -21,6 +21,7 @@
     "format:check": "prettier --check .",
     "localstack:init": "bash scripts/dev/localstack-init.sh",
     "seed": "bash scripts/dev/seed.sh",
+    "test:unit": "node --import tsx --test packages/*/test/*.unit.test.ts apps/*/test/unit/*.unit.test.ts",
     "test:integration": "npm run test:integration:rls && npm run test:integration:auth && npm run test:integration:instances && npm run test:integration:backup && npm run test:integration:verification && npm run test:integration:restore && npm run test:integration:restores-api",
     "test:integration:rls": "tsx packages/database/test/rls.integration.ts",
     "test:integration:auth": "npm run build && tsx apps/api/test/auth.integration.ts",

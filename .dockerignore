@@ -1,12 +1,33 @@
-# Docker build contexts should stay small and secret-free.
+# Build context for the API and worker images. Both images are built from the
+# repository root, so everything that is not source for them is excluded here.
+.git
+.github
+.vscode
 node_modules
 **/node_modules
+dist
 **/dist
-**/.next
-.git
-.docker-data
+**/*.tsbuildinfo
+coverage
+test-results
+
+# Tests are run in CI, not baked into images.
+apps/*/test
+packages/*/test
+
+# Local state and secrets never enter a layer.
 .env
 .env.*
 !.env.example
-coverage
+*.pem
+*.key
+secrets
+
+# Infrastructure and docs are not needed by either image.
+infra
+docs
+*.md
+!package.json
+**/.next
+.docker-data
 *.log

@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# One run per branch: a superseded push cancels the run it replaced.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   secrets:
     runs-on: ubuntu-latest
@@ -47,6 +52,207 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run format:check
+
+  # Pure-function tests: no database, no AWS, no network. They pin the retry
+  # policy, the environment contract and the pg_restore listing parser.
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      # The workspace packages are built first: the worker imports
+      # @restorepoint/aws, which resolves to packages/aws/dist.
+      - run: npm run build:packages
+      - run: npm run test:unit
+
+  # The seven integration suites against a real PostgreSQL: an embedded server
+  # started by the suite itself, the real migration SQL, and real pg_dump /
+  # pg_restore binaries. The client major version must match the server major
+  # (19), or the suites skip the dump-and-restore checks instead of pretending
+  # to run them, so the client is installed from the PostgreSQL apt repository
+  # rather than taken from the runner image.
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PG_DUMP_BIN: /usr/lib/postgresql/19/bin/pg_dump
+      PG_RESTORE_BIN: /usr/lib/postgresql/19/bin/pg_restore
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: install PostgreSQL 19 client tools
+        run: |
+          set -euo pipefail
+          sudo install -d /usr/share/postgresql-common/pgdg
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            | sudo gpg --dearmor -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-client-19
+          "$PG_DUMP_BIN" --version
+          "$PG_RESTORE_BIN" --version
+      - run: npm ci
+      - name: integration suites
+        run: npm run test:integration
+
+  # Builds both images on the runner's own Docker and scans them. The build
+  # itself is the first real execution of the Dockerfiles: no Docker is
+  # available in the development sandbox, which docs/phase-9-acceptance.md
+  # states rather than implying the images were built locally.
+  images:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # For the SARIF upload of high-severity findings.
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [api, worker]
+    # The api image connects to its database on boot (PrismaService connects in
+    # onModuleInit), so the smoke test needs a real server to talk to.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: build image
+        run: |
+          set -euo pipefail
+          docker build \
+            --file "apps/${{ matrix.app }}/Dockerfile" \
+            --tag "restorepoint-${{ matrix.app }}:${GITHUB_SHA}" \
+            .
+          docker image inspect "restorepoint-${{ matrix.app }}:${GITHUB_SHA}" \
+            --format '{{.Id}} {{.Config.User}} {{.Config.Cmd}}'
+      - name: smoke test the api image
+        # Proves the image boots, connects to PostgreSQL, wires its modules and
+        # serves HTTP. The health route is /v1/health (the API mounts a v1
+        # prefix); it reports status "ok" with the database up.
+        if: matrix.app == 'api'
+        run: |
+          set -euo pipefail
+          image="restorepoint-api:${GITHUB_SHA}"
+          docker run --detach --name api-smoke --network host \
+            --env JWT_SECRET=ci-smoke-fake-secret-0123456789abcdef \
+            --env DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres \
+            --env AWS_DRIVER=fake \
+            --env LOG_FORMAT=json \
+            "$image"
+          ok=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3001/v1/health | tee /tmp/health.json | grep -q '"service":"restorepoint-api"'; then
+              ok=1
+              break
+            fi
+            sleep 2
+          done
+          echo '--- health response ---'
+          cat /tmp/health.json 2>/dev/null || true
+          echo '--- container logs ---'
+          docker logs api-smoke || true
+          docker rm --force api-smoke > /dev/null
+          if [ "$ok" != "1" ]; then
+            echo '::error::the api image did not answer /v1/health within 60s'
+            exit 1
+          fi
+      - name: trivy gate on critical vulnerabilities
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: restorepoint-${{ matrix.app }}:${{ GITHUB_SHA }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+      - name: trivy report on high vulnerabilities
+        # Reported, not gated: the base images and the npm tree carry high
+        # advisories with no fix available yet, and a permanently red gate
+        # would hide the next real finding. docs/phase-9-acceptance.md lists
+        # what is currently open.
+        if: always()
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: restorepoint-${{ matrix.app }}:${{ GITHUB_SHA }}
+          severity: HIGH
+          ignore-unfixed: true
+          format: sarif
+          output: trivy-${{ matrix.app }}.sarif
+          exit-code: '0'
+      - name: upload trivy findings
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-${{ matrix.app }}.sarif
+          category: trivy-${{ matrix.app }}
+
+  # Dependency scanning. Critical findings in production dependencies fail the
+  # build; high findings are reported in the job summary because the current
+  # advisories (nestjs/body-parser/multer/zod) have no non-breaking fix.
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: production dependency audit
+        run: |
+          set -euo pipefail
+          npm audit --omit=dev --json > audit-prod.json || true
+          jq -r '.metadata.vulnerabilities // {} | to_entries | map("\(.key)=\(.value)") | join(" ")' audit-prod.json
+          jq -r '
+            .vulnerabilities // {}
+            | to_entries[]
+            | select(.value.severity == "high" or .value.severity == "critical")
+            | "- \(.key) (\(.value.severity)), range \(.value.range): "
+              + (.value.via | if type == "array" then map(if type == "object" then .title else . end) | join("; ") else . end)
+          ' audit-prod.json > advisories.txt
+          {
+            echo '### Production dependency advisories'
+            echo
+            echo 'Policy: a critical advisory fails this job. High advisories are listed here'
+            echo 'and tracked in docs/phase-9-acceptance.md.'
+            echo
+            if [ -s advisories.txt ]; then cat advisories.txt; else echo 'None.'; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          critical=$(jq -r '.metadata.vulnerabilities.critical // 0' audit-prod.json)
+          if [ "$critical" != "0" ]; then
+            echo "::error::$critical critical advisor$([ "$critical" = "1" ] && echo y || echo ies) in production dependencies"
+            exit 1
+          fi
+      - name: production dependency audit (text)
+        run: npm audit --omit=dev || true
+
+  # Blocks a pull request that introduces a critically vulnerable dependency.
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: critical
 
   terraform:
     runs-on: ubuntu-latest
