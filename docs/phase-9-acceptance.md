@@ -82,8 +82,9 @@ no gain. The integration suites keep their own explicit PASS/FAIL runner.
 **The Trivy gate is critical-only, and high findings are reported.** Base images
 and the npm tree carry high advisories that have no fix available yet. A gate
 that is permanently red stops being a signal: the next real finding would hide
-inside the noise. Critical, fixable findings fail the build; high findings go to
-code scanning through SARIF.
+inside the noise. Critical, fixable findings fail the build; high findings are printed into
+the job log, where they are visible without turning the pipeline permanently
+red.
 
 **`npm audit` gates on critical, not high.** The current production tree reports
 four high advisories (`@nestjs/platform-express`, `body-parser`, `multer`,

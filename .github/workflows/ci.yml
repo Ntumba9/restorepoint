@@ -90,10 +90,13 @@ jobs:
       - name: install PostgreSQL 19 client tools
         run: |
           set -euo pipefail
-          sudo install -d /usr/share/postgresql-common/pgdg
+          # The armored key is used as-is: apt accepts it through signed-by, and
+          # dearmoring it needs a gpg that can open a terminal the runner does
+          # not have.
+          sudo install -d /usr/share/keyrings
           curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
-            | sudo gpg --dearmor -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg
-          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /usr/share/keyrings/postgresql-pgdg.asc > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/postgresql-pgdg.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
             | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends postgresql-client-19
@@ -111,8 +114,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # For the SARIF upload of high-severity findings.
-      security-events: write
     strategy:
       fail-fast: false
       matrix:
@@ -173,33 +174,27 @@ jobs:
             echo '::error::the api image did not answer /v1/health within 60s'
             exit 1
           fi
+      - name: install trivy
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
+            | sudo sh -s -- -b /usr/local/bin
+          trivy --version
       - name: trivy gate on critical vulnerabilities
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          image-ref: restorepoint-${{ matrix.app }}:${{ github.sha }}
-          severity: CRITICAL
-          ignore-unfixed: true
-          exit-code: '1'
+        run: |
+          set -euo pipefail
+          trivy image --severity CRITICAL --ignore-unfixed \
+            --exit-code 1 "restorepoint-${{ matrix.app }}:${GITHUB_SHA}"
       - name: trivy report on high vulnerabilities
         # Reported, not gated: the base images and the npm tree carry high
         # advisories with no fix available yet, and a permanently red gate
         # would hide the next real finding. docs/phase-9-acceptance.md lists
         # what is currently open.
         if: always()
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          image-ref: restorepoint-${{ matrix.app }}:${{ github.sha }}
-          severity: HIGH
-          ignore-unfixed: true
-          format: sarif
-          output: trivy-${{ matrix.app }}.sarif
-          exit-code: '0'
-      - name: upload trivy findings
-        if: always()
-        uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: trivy-${{ matrix.app }}.sarif
-          category: trivy-${{ matrix.app }}
+        run: |
+          set -euo pipefail
+          trivy image --severity HIGH --ignore-unfixed \
+            "restorepoint-${{ matrix.app }}:${GITHUB_SHA}" || true
 
   # Dependency scanning. Critical findings in production dependencies fail the
   # build; high findings are reported in the job summary because the current
