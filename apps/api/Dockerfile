@@ -13,7 +13,7 @@
 # Prisma CLI stays available for `prisma migrate deploy` in a one-off task.
 # Pruning is an image-size optimisation for later, not a correctness fix.
 
-FROM node:20-bookworm-slim AS build
+FROM node:25-bookworm-slim AS build
 WORKDIR /app
 ENV npm_config_update_notifier=false
 # argon2 is a native module, and Prisma needs openssl at generate time.
@@ -39,7 +39,7 @@ COPY apps/api apps/api
 # build:packages runs `prisma generate` for @restorepoint/database.
 RUN npm run build:packages && npm run build --workspace apps/api
 
-FROM node:20-bookworm-slim AS runtime
+FROM node:25-bookworm-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 # The npm bundled in the node image ships a vulnerable cross-spawn; npm 11 is
