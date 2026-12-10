@@ -4,7 +4,7 @@ import * as argon2 from 'argon2';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { writeAuditEvent } from '@restorepoint/database';
 import { PrismaService } from '../prisma/prisma.service';
-import { AccessTokenPayload, AuthTokens } from './auth.types';
+import { AccessTokenPayload, AuthTokens, SessionDescription } from './auth.types';
 import { LoginDto, LogoutDto, RefreshDto, RegisterDto } from './dto';
 
 const ACCESS_TOKEN_TTL_SECONDS = 15 * 60; // 15 minutes, per the threat model
@@ -235,6 +235,34 @@ export class AuthService {
       },
     });
     return tokens;
+  }
+
+  /**
+   * The caller's identity and the organisations they belong to.
+   *
+   * This is what lets a client name an organisation at all: the access token
+   * carries the user and the session, never a membership, and the guard refuses
+   * every other authenticated route until an organisation is named. Read
+   * straight from the membership table so a role change shows up at once.
+   */
+  async describeSession(userId: string): Promise<SessionDescription> {
+    const user = await this.prisma.db.user.findUnique({
+      where: { id: userId },
+      select: { id: true, email: true, name: true },
+    });
+    if (!user) throw new UnauthorizedException('session user no longer exists');
+    const memberships = await this.prisma.db.membership.findMany({
+      where: { userId },
+      orderBy: { createdAt: 'asc' },
+      select: { role: true, organisation: { select: { id: true, name: true, slug: true } } },
+    });
+    return {
+      user,
+      organisations: memberships.map((membership) => ({
+        ...membership.organisation,
+        role: membership.role,
+      })),
+    };
   }
 
   private async mintTokens(sessionId: string, userId: string, email: string): Promise<AuthTokens> {

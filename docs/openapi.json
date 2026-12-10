@@ -133,6 +133,32 @@
         }
       }
     },
+    "/v1/auth/me": {
+      "get": {
+        "operationId": "meauth",
+        "summary": "GET /v1/auth/me",
+        "tags": [
+          "auth"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        }
+      }
+    },
     "/v1/auth/refresh": {
       "post": {
         "operationId": "refreshauth",

@@ -1,7 +1,9 @@
-import { Body, Controller, Headers, HttpCode, Ip, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Ip, Post, Req, UseGuards } from '@nestjs/common';
 import { AuthRateLimitGuard } from '../common/rate-limit.guard';
 import { AuthService } from './auth.service';
-import { AuthTokens } from './auth.types';
+import { AuthenticatedTokenRequest } from './access-token';
+import { AccessTokenGuard } from './access-token.guard';
+import { AuthTokens, SessionDescription } from './auth.types';
 import { LoginDto, LogoutDto, RefreshDto, RegisterDto } from './dto';
 
 @Controller('auth')
@@ -16,6 +18,17 @@ export class AuthController {
     @Headers('user-agent') userAgent?: string,
   ): Promise<AuthTokens> {
     return this.auth.register(dto, { ipAddress: ip, userAgent });
+  }
+
+  /**
+   * Who the caller is and which organisations they may name in
+   * x-organisation-id. The one authenticated route that does not take that
+   * header, because it exists to tell a client what to put there.
+   */
+  @Get('me')
+  @UseGuards(AccessTokenGuard)
+  me(@Req() request: AuthenticatedTokenRequest): Promise<SessionDescription> {
+    return this.auth.describeSession(request.tokenUser.userId);
   }
 
   @Post('login')

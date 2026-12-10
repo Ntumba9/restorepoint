@@ -541,6 +541,47 @@ met its target.
   period, so a worker that dies is reported within about five minutes, not
   immediately.
 
+## 13. A dashboard that shows what the API says
+
+**Found:** the API had grown instances, recovery points, restores, schedules and
+retention, and the only way to see any of it was `curl`. `docs/roadmap.md` puts a
+frontend in Phase 12; the phase two branch listed it as not started.
+
+**Changed:**
+
+- `apps/web` is a Next.js App Router application with five pages: an overview of
+  instance and restore counts, the instance list, one instance with its newest
+  recovery point, the restore list, and sign-in. Every value comes from the API.
+  There are no sample rows and no cached numbers; a page that cannot reach the
+  API says so, and an empty list says it is empty.
+- Sessions stay on the server. The sign-in form posts to this application's own
+  route handler, which calls the API and sets `httpOnly` cookies; server
+  components read them and call the API with `authorization` and
+  `x-organisation-id`. The access token never reaches browser JavaScript.
+- `GET /v1/auth/me` is new. The access token carries the user and the session but
+  no membership, and every other authenticated route refuses a request that does
+  not name an organisation, so a client had no way to learn its organisation id
+  from the API at all. The route is the one authenticated route that takes no
+  `x-organisation-id`, it is guarded by a token-only guard that shares the token
+  and session verification with `JwtAuthGuard`, and it reads the membership table
+  on every call so a role change shows up at once.
+- `apps/web/test/dashboard.integration.ts` runs the dashboard against a real API
+  on an embedded PostgreSQL with the real migrations: signed-out redirect,
+  sign-in, the httpOnly cookie, the organisation resolved at sign-in, the empty
+  state, a row the API returned, a missing instance reported as missing, and
+  sign-out clearing the cookies. It registers its instance against the embedded
+  database itself, so the API's connection check is a real connection and the row
+  is `ACTIVE`, not `UNREACHABLE`.
+
+**What this does not cover:** no write actions, no charts or metrics view, no
+audit or member view, no organisation switching (the first organisation on the
+account is used), no CSRF token on the session route (it relies on
+`SameSite=Lax` and a JSON content type), no access-token refresh, and no
+browser-driven end to end run: the test drives the pages over HTTP and asserts on
+the HTML, so the client-side form is exercised through the route handler it posts
+to, not through a click. Signing out clears the cookies but does not revoke the
+API session, which stays live until its refresh token expires.
+
 ## Not in this branch, and why
 
 | Item                                                     | Why not                                                                   |
@@ -560,7 +601,7 @@ met its target.
 - `npm run test:integration`: migrations, rls, auth (with the new 429 checks,
   reuse detection, logout and session checks), schedules, instances, scheduler,
   backup (with the new outbox failure and lease checks), verification, restore,
-  restores-api, retention. The dump-dependent sections of the backup, verification and
+  restores-api, retention, openapi, dashboard. The dump-dependent sections of the backup, verification and
   restore suites skip locally because the workstation has PostgreSQL 14 client
   tools against a server major of 19; CI runs them with matching tools.
 - CI on the branch is the authoritative run; the link is in the pull request.

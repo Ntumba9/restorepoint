@@ -190,6 +190,30 @@ async function main(): Promise<void> {
     const anon = await get('/organisations/current', { 'x-organisation-id': orgAId });
     check('anonymous request rejected with 401', anon.status === 401, `status=${anon.status}`);
 
+    // The session description. This is the one authenticated route that takes
+    // no organisation header: it exists to tell a client which organisations it
+    // may name, and it reads the membership table rather than the token.
+    const me = await get('/auth/me', { authorization: `Bearer ${tokenA}` });
+    const meBody = me.body as {
+      user?: { email?: string; name?: string };
+      organisations?: { id?: string; slug?: string; role?: string }[];
+    };
+    check(
+      'session description names the caller and the organisation they may use',
+      me.status === 200 &&
+        meBody.user?.email === 'ownera@example.com' &&
+        meBody.organisations?.length === 1 &&
+        meBody.organisations[0]?.id === orgAId &&
+        meBody.organisations[0]?.role === 'OWNER',
+      `status=${me.status} orgs=${meBody.organisations?.length ?? 0}`,
+    );
+    const meAnon = await get('/auth/me');
+    check(
+      'session description without a token rejected with 401',
+      meAnon.status === 401,
+      `status=${meAnon.status}`,
+    );
+
     // Members list.
     const members = await get('/organisations/current/members', {
       authorization: `Bearer ${tokenA}`,
@@ -260,6 +284,14 @@ async function main(): Promise<void> {
       'access token after logout rejected with 401',
       accessAfterLogout.status === 401,
       `status=${accessAfterLogout.status}`,
+    );
+    const meAfterLogout = await get('/auth/me', {
+      authorization: `Bearer ${secondLogin.body.accessToken as string}`,
+    });
+    check(
+      'session description after logout rejected with 401',
+      meAfterLogout.status === 401,
+      `status=${meAfterLogout.status}`,
     );
     const logoutAgain = await post('/auth/logout', {
       refreshToken: secondLogin.body.refreshToken as string,
