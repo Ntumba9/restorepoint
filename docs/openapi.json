@@ -1,0 +1,1287 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "RestorePoint API",
+    "version": "0.1.0",
+    "description": "Backup and restore control plane: organisations, database instances, backup jobs,\nschedules, retention policies, restores with four-eyes approval, and the audit trail.\n\nThis document is generated from the running application. Paths and parameters come\nfrom the controller metadata Nest dispatches on, and request bodies from the\nclass-validator rules that reject a malformed request, so the contract cannot drift\nfrom the code without the conformance test failing.\n\nResponse bodies are not described here. The handlers return database rows and\nhand-built objects with no response DTOs behind them, and a schema written by hand\nwould be a guess that reads like a promise. Read the handlers, or the acceptance\ndocuments, for response shape.\n\nAuthentication is a bearer access token from POST /v1/auth/login. Errors are\nJSON: { statusCode, message, error }."
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "This deployment"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "schemas": {}
+  },
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/v1/auth/login": {
+      "post": {
+        "operationId": "loginauth",
+        "summary": "POST /v1/auth/login",
+        "tags": [
+          "auth"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "parameters": [
+          {
+            "name": "user-agent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "format": "email"
+                  },
+                  "password": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "email",
+                  "password"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/logout": {
+      "post": {
+        "operationId": "logoutauth",
+        "summary": "POST /v1/auth/logout",
+        "tags": [
+          "auth"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "refreshToken": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"
+                  }
+                },
+                "required": [
+                  "refreshToken"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/refresh": {
+      "post": {
+        "operationId": "refreshauth",
+        "summary": "POST /v1/auth/refresh",
+        "tags": [
+          "auth"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "refreshToken": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"
+                  }
+                },
+                "required": [
+                  "refreshToken"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/register": {
+      "post": {
+        "operationId": "registerauth",
+        "summary": "POST /v1/auth/register",
+        "tags": [
+          "auth"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "parameters": [
+          {
+            "name": "user-agent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "format": "email"
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 120
+                  },
+                  "password": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "minLength": 12
+                  },
+                  "organisationName": {
+                    "type": "string",
+                    "maxLength": 120
+                  }
+                },
+                "required": [
+                  "email",
+                  "name",
+                  "organisationName",
+                  "password"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/backup-jobs": {
+      "get": {
+        "operationId": "list",
+        "summary": "GET /v1/backup-jobs",
+        "tags": [
+          "root"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "parameters": [
+          {
+            "name": "databaseInstanceId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/backup-jobs/{id}": {
+      "get": {
+        "operationId": "get",
+        "summary": "GET /v1/backup-jobs/{id}",
+        "tags": [
+          "root"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/database-instances": {
+      "get": {
+        "operationId": "listdatabaseinstances",
+        "summary": "GET /v1/database-instances",
+        "tags": [
+          "database-instances"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        }
+      },
+      "post": {
+        "operationId": "registerdatabaseinstances",
+        "summary": "POST /v1/database-instances",
+        "tags": [
+          "database-instances"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9-]*$",
+                    "maxLength": 120
+                  },
+                  "host": {
+                    "type": "string",
+                    "maxLength": 253
+                  },
+                  "port": {
+                    "type": "integer",
+                    "maximum": 65535,
+                    "minimum": 1
+                  },
+                  "databaseName": {
+                    "type": "string",
+                    "maxLength": 63
+                  },
+                  "username": {
+                    "type": "string",
+                    "maxLength": 63
+                  },
+                  "password": {
+                    "type": "string",
+                    "maxLength": 256,
+                    "minLength": 1
+                  },
+                  "sslMode": {
+                    "type": "string",
+                    "enum": [
+                      "disable",
+                      "require",
+                      "verify-full"
+                    ]
+                  },
+                  "environmentTag": {
+                    "type": "string",
+                    "enum": [
+                      "production",
+                      "staging",
+                      "development",
+                      "unspecified"
+                    ]
+                  }
+                },
+                "required": [
+                  "databaseName",
+                  "environmentTag",
+                  "host",
+                  "name",
+                  "password",
+                  "port",
+                  "sslMode",
+                  "username"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/database-instances/{id}": {
+      "get": {
+        "operationId": "getdatabaseinstances",
+        "summary": "GET /v1/database-instances/{id}",
+        "tags": [
+          "database-instances"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/database-instances/{id}/backups": {
+      "post": {
+        "operationId": "requestBackup",
+        "summary": "POST /v1/database-instances/{id}/backups",
+        "tags": [
+          "root"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "parameters": [
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/database-instances/{id}/check": {
+      "post": {
+        "operationId": "recheckdatabaseinstances",
+        "summary": "POST /v1/database-instances/{id}/check",
+        "tags": [
+          "database-instances"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/database-instances/{id}/rpo": {
+      "get": {
+        "operationId": "rpodatabaseinstances",
+        "summary": "GET /v1/database-instances/{id}/rpo",
+        "tags": [
+          "database-instances"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/database-instances/{id}/schedules": {
+      "get": {
+        "operationId": "list",
+        "summary": "GET /v1/database-instances/{id}/schedules",
+        "tags": [
+          "root"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "operationId": "create",
+        "summary": "POST /v1/database-instances/{id}/schedules",
+        "tags": [
+          "root"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "cronExpression": {
+                    "type": "string",
+                    "maxLength": 120
+                  },
+                  "timezone": {
+                    "type": "string",
+                    "maxLength": 64
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "retentionPolicyId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "cronExpression",
+                  "timezone"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/health": {
+      "get": {
+        "operationId": "checkhealth",
+        "summary": "GET /v1/health",
+        "tags": [
+          "health"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "security": []
+      }
+    },
+    "/v1/organisations/current": {
+      "get": {
+        "operationId": "getCurrentorganisations",
+        "summary": "GET /v1/organisations/current",
+        "tags": [
+          "organisations"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        }
+      }
+    },
+    "/v1/organisations/current/members": {
+      "get": {
+        "operationId": "listMembersorganisations",
+        "summary": "GET /v1/organisations/current/members",
+        "tags": [
+          "organisations"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        }
+      }
+    },
+    "/v1/organisations/current/storage": {
+      "get": {
+        "operationId": "getStorageorganisations",
+        "summary": "GET /v1/organisations/current/storage",
+        "tags": [
+          "organisations"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        }
+      }
+    },
+    "/v1/restores": {
+      "get": {
+        "operationId": "listrestores",
+        "summary": "GET /v1/restores",
+        "tags": [
+          "restores"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        }
+      },
+      "post": {
+        "operationId": "requestrestores",
+        "summary": "POST /v1/restores",
+        "tags": [
+          "restores"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "parameters": [
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "backupArtifactId": {
+                    "type": "string"
+                  },
+                  "targetDescription": {
+                    "type": "string",
+                    "minLength": 3
+                  },
+                  "rtoTargetMinutes": {
+                    "type": "integer",
+                    "maximum": 10080,
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "backupArtifactId",
+                  "targetDescription"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/restores/{id}": {
+      "get": {
+        "operationId": "getrestores",
+        "summary": "GET /v1/restores/{id}",
+        "tags": [
+          "restores"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/restores/{id}/approve": {
+      "post": {
+        "operationId": "approverestores",
+        "summary": "POST /v1/restores/{id}/approve",
+        "tags": [
+          "restores"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/restores/{id}/complete": {
+      "post": {
+        "operationId": "completerestores",
+        "summary": "POST /v1/restores/{id}/complete",
+        "tags": [
+          "restores"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "note": {
+                    "type": "string"
+                  }
+                },
+                "required": [],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/restores/{id}/reject": {
+      "post": {
+        "operationId": "rejectrestores",
+        "summary": "POST /v1/restores/{id}/reject",
+        "tags": [
+          "restores"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "minLength": 3
+                  }
+                },
+                "required": [
+                  "reason"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/retention-policies": {
+      "get": {
+        "operationId": "listRetentionPolicies",
+        "summary": "GET /v1/retention-policies",
+        "tags": [
+          "root"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        }
+      },
+      "post": {
+        "operationId": "createRetentionPolicy",
+        "summary": "POST /v1/retention-policies",
+        "tags": [
+          "root"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 80
+                  },
+                  "keepDaily": {
+                    "type": "integer",
+                    "maximum": 3650,
+                    "minimum": 1
+                  },
+                  "keepWeekly": {
+                    "type": "integer",
+                    "maximum": 520,
+                    "minimum": 0
+                  },
+                  "keepMonthly": {
+                    "type": "integer",
+                    "maximum": 120,
+                    "minimum": 0
+                  }
+                },
+                "required": [],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/schedules/{id}": {
+      "delete": {
+        "operationId": "remove",
+        "summary": "DELETE /v1/schedules/{id}",
+        "tags": [
+          "root"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "get": {
+        "operationId": "get",
+        "summary": "GET /v1/schedules/{id}",
+        "tags": [
+          "root"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "update",
+        "summary": "PATCH /v1/schedules/{id}",
+        "tags": [
+          "root"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. The response body is not described in this document; see the handlers."
+          },
+          "400": {
+            "description": "The request failed validation."
+          },
+          "401": {
+            "description": "Missing or invalid access token."
+          },
+          "403": {
+            "description": "The token does not carry the required role."
+          },
+          "404": {
+            "description": "The resource does not exist in this organisation."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "cronExpression": {
+                    "type": "string",
+                    "maxLength": 120
+                  },
+                  "timezone": {
+                    "type": "string",
+                    "maxLength": 64
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "retentionPolicyId": {
+                    "type": "string"
+                  }
+                },
+                "required": [],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
