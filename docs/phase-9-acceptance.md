@@ -115,12 +115,13 @@ there is no web image to build or scan.
 - **No migration task definition.** `prisma migrate deploy` has no ECS task
   definition in the Terraform compute module. Until it exists, migrations run as
   a one-off task started by the operator.
-- **The merge-blocking exit criterion is only half demonstrated.** CI fails a
-  deliberately failing test, which is shown by a red run on a scratch branch.
-  Making that failure _block a merge_ requires branch protection on `main`
-  (Settings, Branches, require the `ci` checks and no direct pushes). That is a
-  repository setting on the owner's account, not something a workflow file can
-  do, and it is not applied.
+- **The merge-blocking exit criterion is not demonstrated yet.** Two halves are
+  missing: no scratch branch with a deliberately failing test has been pushed to
+  show the run go red, and branch protection on `main` (Settings, Branches,
+  require the `ci` checks, no direct pushes) is a repository setting on the
+  owner's account that no workflow file can apply. Both need the owner's
+  approval, so neither is done.
+
 - **The production approval gate is a repository setting.** `deploy.yml` binds
   to the `production` environment, but the required reviewers on that
   environment are configured in Settings, Environments. Until they are, the job
