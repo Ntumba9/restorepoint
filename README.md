@@ -24,6 +24,7 @@ RestorePoint is built around the position that **a successful upload is not a su
 - Restore to isolated environments with pre- and post-restore verification, and full recovery audit trails.
 - Track Recovery Point Objective (RPO) and Recovery Time Objective (RTO) with measured values.
 - Organisation-level multi-tenancy with role-based access control and audit logging.
+- Observability without an agent: structured JSON logs with the level actually enforced and credentials redacted by field name, CloudWatch EMF metrics written into the log stream, a W3C trace context carried from the API request through the outbox row and the queue message into the worker's log lines, a worker heartbeat, queue depth and age, recovery-point age and restore-target signals, and Terraform alarms on each of those conditions. No tracing collector is deployed, so this is trace context and metrics, not distributed tracing.
 - Infrastructure fully managed in Terraform; CI/CD in GitHub Actions.
 
 ## Architecture

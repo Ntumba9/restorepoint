@@ -443,6 +443,104 @@ behind it no longer existed.
   live until the bucket's lifecycle rule expires them. That rule is a Terraform
   setting, and no test here asserts it.
 
+## 12. The platform says what it is doing
+
+**Found:** the workers logged with `console.log` at a fixed level, so `LOG_LEVEL`
+was a variable nothing read. Nothing tied a log line to the request that caused
+it: a backup requested at 09:00 and a backup job that failed at 09:04 shared no
+identifier, so an incident started with a search and a guess. There was no
+metric surface at all. Alarms existed for failure event counts, API 5xx and
+dead-letter depth, and nothing reported the two numbers a backup platform is
+judged on: how old the newest recovery point is, and whether the last restore
+met its target.
+
+**Changed:**
+
+- `packages/observability` is the shared logging, metric and trace surface. The
+  logger enforces `LOG_LEVEL`, carries `service` and `role` on every line,
+  supports child bindings, redacts a field named password, secret, token,
+  authorization, cookie, api key, private key or connection string at any depth,
+  and turns an `Error` into a name, message and stack instead of the `{}` that
+  `JSON.stringify` produces.
+- Metrics are CloudWatch EMF documents written into the log stream: no agent, no
+  sidecar, no metrics service, and the deployment already alarms through
+  CloudWatch. Metric dimensions are a closed list (`service`, `role`, `queue`,
+  `eventType`, `outcome`) and the builder refuses anything else, because a
+  dimension on an organisation or job id is one custom metric per row and that
+  is how a metrics bill grows without anyone noticing. Per-customer values
+  travel in the log fields beside the metric.
+- W3C trace context without a tracing SDK. Migration `0009_outbox_traceparent.sql`
+  adds `outbox_events.traceparent`; `TraceInterceptor` honours an incoming
+  `traceparent` or starts one, returns it on the response, and runs the request
+  inside an `AsyncLocalStorage` store, so the outbox row written inside the
+  transaction records it without every layer passing it along. The dispatcher
+  copies it onto the SQS message as an attribute, and the worker binds it into
+  that job's logger. One id now spans the request, the outbox row, the queue
+  message and the worker's lines.
+- A worker heartbeat (`WorkerHeartbeat`), queue depth, in-flight count and the
+  age of the oldest message (`WorkerQueueVisibleMessages`,
+  `WorkerQueueInFlightMessages`, `WorkerQueueOldestMessageAgeSeconds`). The
+  heartbeat is what catches a silent stop: log lines go quiet when nothing is
+  happening, so absence of errors proves nothing, and absence of a heartbeat
+  does. Depth alone cannot tell a busy queue from a wedged one; the age can.
+- Recovery-point and restore-target signals, recomputed from the database by a
+  leader-elected loop: `RecoveryPointMaxAgeSeconds`,
+  `InstancesWithoutRecoveryPoint`, `RestoreRtoBreachCount`. The recovery-point
+  query counts only verified artifacts whose bytes still exist, so an artifact
+  retention retired is a record of a backup, not a recovery point.
+- Terraform alarms on the conditions that mean something: a worker heartbeat
+  missing for a period, the oldest job in a queue older than the threshold, the
+  oldest recovery point older than the threshold, and a restore that missed its
+  target in the last 30 days. `METRICS_NAMESPACE` is set in the compute module to
+  the same namespace the alarms read, so the two cannot drift silently.
+
+**Proved by:**
+
+- `packages/observability/test/observability.unit.test.ts` (16 tests): level
+  enforcement, line shape, redaction at depth, `Error` serialisation, child
+  bindings, both formats, deep truncation, the EMF document and its dimensions,
+  refused dimensions, refused non-finite values, traceparent round trip and
+  refusal of malformed headers, the child-span rule, the context surviving an
+  async chain, two concurrent requests not seeing each other's trace, and no
+  trace invented outside a request.
+- `apps/worker/test/unit/heartbeat.unit.test.ts` (5 tests): the heartbeat's
+  role and leader field, depth, in-flight and age metrics with their dimensions,
+  a queue that cannot be read logged without taking the heartbeat down, a queue
+  that reports nothing producing no metric rather than a zero, and the loop
+  stopping when asked.
+- `apps/worker/test/unit/health-signals.unit.test.ts` (4 tests): the oldest
+  recovery point sets the age, an instance with no verified artifact is counted
+  rather than treated as zero age, no instances reports zero, and a clock skew
+  cannot produce a negative age.
+- `apps/worker/test/backup.integration.ts` gained three checks: the queue
+  message carries the traceparent stored on the outbox row, the row carries the
+  same value, and the recovery-point and restore-target metrics are emitted from
+  real database rows.
+- `npm run test:unit` at 100 tests; the integration chain unchanged and green.
+
+**Still open, stated plainly:**
+
+- **There are no spans and no collector.** A tracing SDK that exports to nowhere
+  is a dependency that pretends, so what exists is the trace context, not
+  distributed tracing. The next step, if it is wanted, is an OpenTelemetry
+  collector in the task definition plus an OTLP exporter in both processes, and
+  neither can be proved here: it is unverified until it runs against a real
+  collector.
+- **No alarm here has ever fired.** `terraform validate` proves the
+  configurations parse and reference real resources; it does not prove that a
+  metric arrives in the namespace the alarm reads. That needs an AWS account.
+- **The SQS attribute path is unexercised.** Queue depth and age come from
+  `GetQueueAttributes`, which the integration tests exercise through the fake
+  queue only. Against a real queue it is untested.
+- The dashboard in the monitoring module still shows the original failure
+  metrics. The new metrics are alarmable but not yet on the dashboard.
+- Metric dimensions are deliberately coarse. Per-instance and per-organisation
+  detail lives in the log lines, not in dimensions, so a per-customer metric
+  view does not exist.
+- The heartbeat interval is 60 seconds and the alarm evaluates one 300-second
+  period, so a worker that dies is reported within about five minutes, not
+  immediately.
+
 ## Not in this branch, and why
 
 | Item                                                     | Why not                                                                   |
@@ -454,7 +552,7 @@ behind it no longer existed.
 
 ## Verification run for this branch
 
-- `npm run test:unit`: 75 assertions, all pass, including the new files.
+- `npm run test:unit`: 100 assertions, all pass, including the new files.
 - `npm run test:integration:migrations`: 17 checks, replaying 0001-0005, filling
   in users, tokens and an outbox row, then applying 0006 and asserting the
   backfill, the NOT NULL, the foreign key, the outbox columns, the app-role
