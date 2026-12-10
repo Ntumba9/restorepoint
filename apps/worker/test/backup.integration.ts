@@ -241,6 +241,36 @@ async function main(): Promise<void> {
   });
   check('outbox row stamped published', outboxRow?.publishedAt !== null);
 
+  // --- 1a. A leased row is skipped until its lease lapses -------------------
+  const baseline = backupQueue.pendingCount();
+  const jobIdLeased = await enqueueBackup(`manual:${instanceId}:outbox-lease`);
+  const leasedRow = await platformPrisma.outboxEvent.findFirstOrThrow({
+    where: { publishedAt: null, payload: { path: ['backupJobId'], equals: jobIdLeased } },
+  });
+  await platformPrisma.outboxEvent.update({
+    where: { id: leasedRow.id },
+    data: { claimedAt: new Date(), attempts: { increment: 1 } },
+  });
+  await publishPendingOutboxEvents({
+    prisma,
+    backupQueue,
+    verificationQueue,
+    log: () => undefined,
+  });
+  check('a row under a live lease is not published', backupQueue.pendingCount() === baseline);
+  await publishPendingOutboxEvents(
+    { prisma, backupQueue, verificationQueue, log: () => undefined },
+    { leaseMs: 0 },
+  );
+  check('an expired lease is picked up', backupQueue.pendingCount() === baseline + 1);
+  // Clean up so the rest of the suite sees exactly one queued job.
+  for (const message of await backupQueue.receive(10, 0)) {
+    if (message.payload.backupJobId !== jobId1) await backupQueue.delete(message.receiptHandle);
+  }
+  backupQueue.makeAllVisible();
+  await platformPrisma.outboxEvent.delete({ where: { id: leasedRow.id } });
+  await platformPrisma.backupJob.delete({ where: { id: jobIdLeased } });
+
   // --- 1b. A queue failure must never mark a row published ------------------
   // This is the crash window that used to lose jobs: stamp first, publish
   // second, and a failure between them leaves nothing on the queue and nothing

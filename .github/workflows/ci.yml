@@ -70,7 +70,7 @@ jobs:
       - run: npm run build:packages
       - run: npm run test:unit
 
-  # The seven integration suites against a real PostgreSQL: an embedded server
+  # The eight integration suites against a real PostgreSQL: an embedded server
   # started by the suite itself, the real migration SQL, and real pg_dump /
   # pg_restore binaries. The client major version must match the server major
   # (19), or the suites skip the dump-and-restore checks instead of pretending

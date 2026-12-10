@@ -57,7 +57,7 @@ Layers, each independently enforced:
 
 - Rate limiting is in memory per API process, so a multi-instance deployment allows the limit times the instance count until a shared store is introduced (see [adr/0002](adr/0002-sqs-standard-queues-with-idempotency.md)).
 - Host validation narrows DNS rebinding but does not pin the resolved address; a record that changes between the check and the connection is still reachable.
-- Session revocation does not exist yet: an access token stays valid for its 15 minutes, and a refresh token is only killed by rotation, with reuse logged but the family left alive.
+- Sessions are revoked immediately on logout and on refresh-token reuse, and the access-token guard checks the session on every request, so revocation no longer waits for the 15-minute token lifetime. What is still missing: sessions have no idle or absolute expiry (`last_seen_at` is recorded, not enforced), there is no user-facing "sign out everywhere" or device list, and reuse detection only fires when a stale token is presented, so a stolen token that the victim never rotates past stays valid.
 - LocalStack-based testing cannot prove IAM/KMS policy correctness; policies are reviewed in Phase 8 against real AWS and marked untested until then.
 - RPO breach detection depends on EventBridge/queue health; monitoring of the monitors is limited to CloudWatch alarms on scheduler failures and queue age.
 - Object Lock decision pending; until resolved, a compromised sufficiently-privileged operator credential could delete prod artifacts. Mitigations in place: versioning, MFA-delete evaluation alongside Object Lock in Phase 8, least-privilege roles, audit.

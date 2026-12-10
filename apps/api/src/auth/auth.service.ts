@@ -5,11 +5,25 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { writeAuditEvent } from '@restorepoint/database';
 import { PrismaService } from '../prisma/prisma.service';
 import { AccessTokenPayload, AuthTokens } from './auth.types';
-import { LoginDto, RefreshDto, RegisterDto } from './dto';
+import { LoginDto, LogoutDto, RefreshDto, RegisterDto } from './dto';
 
 const ACCESS_TOKEN_TTL_SECONDS = 15 * 60; // 15 minutes, per the threat model
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
+export interface RequestContext {
+  ipAddress?: string;
+  userAgent?: string;
+}
+
+/**
+ * Authentication with sessions.
+ *
+ * A session is one sign-in. Every refresh token minted from it carries its id,
+ * which is what makes three things possible: logout can end a sign-in instead
+ * of a single token, a replayed rotated token revokes the whole family rather
+ * than only being logged, and the access token carries the session id so the
+ * guard can refuse a token whose session has ended.
+ */
 @Injectable()
 export class AuthService {
   constructor(
@@ -17,7 +31,7 @@ export class AuthService {
     private readonly jwt: JwtService,
   ) {}
 
-  async register(dto: RegisterDto, ipAddress?: string): Promise<AuthTokens> {
+  async register(dto: RegisterDto, context: RequestContext = {}): Promise<AuthTokens> {
     const passwordHash = await argon2.hash(dto.password, { type: argon2.argon2id });
     const slug = await this.uniqueSlug(dto.organisationName);
 
@@ -38,11 +52,11 @@ export class AuthService {
           action: 'auth.register',
           resourceType: 'organisation',
           resourceId: organisation.id,
-          ipAddress,
+          ipAddress: context.ipAddress,
         });
         return user.id;
       });
-      return this.issueTokens(userId, dto.email.toLowerCase());
+      return this.startSession(userId, dto.email.toLowerCase(), context);
     } catch (error) {
       // Unique violation on users.email: do not reveal which part conflicted.
       if (
@@ -56,7 +70,7 @@ export class AuthService {
     }
   }
 
-  async login(dto: LoginDto, ipAddress?: string): Promise<AuthTokens> {
+  async login(dto: LoginDto, context: RequestContext = {}): Promise<AuthTokens> {
     const email = dto.email.toLowerCase();
     const user = await this.prisma.db.user.findUnique({ where: { email } });
     // Verify against a dummy hash when the user does not exist so timing does
@@ -67,47 +81,164 @@ export class AuthService {
     const valid = await argon2.verify(hash, dto.password).catch(() => false);
     if (!user || !valid) {
       await this.prisma.db.auditEvent.create({
-        data: { actorType: 'SYSTEM', action: 'auth.login_failed', metadata: { email }, ipAddress },
+        data: {
+          actorType: 'SYSTEM',
+          action: 'auth.login_failed',
+          metadata: { email },
+          ipAddress: context.ipAddress,
+        },
       });
       throw new UnauthorizedException('invalid credentials');
     }
-    return this.issueTokens(user.id, email, ipAddress);
+    return this.startSession(user.id, email, context);
   }
 
-  async refresh(dto: RefreshDto, ipAddress?: string): Promise<AuthTokens> {
+  /**
+   * Rotates a refresh token inside its session.
+   *
+   * A token that has already been rotated is the interesting case: either the
+   * client is replaying one it should have thrown away, or someone else has a
+   * copy. Both are treated the same way, because there is no way to tell them
+   * apart, and the safe answer is to end the session: every token in the family
+   * stops working and the real user signs in again.
+   */
+  async refresh(dto: RefreshDto, context: RequestContext = {}): Promise<AuthTokens> {
     const [id, secret] = dto.refreshToken.split('.');
     if (!id || !secret) {
       throw new UnauthorizedException('invalid refresh token');
     }
-    const stored = await this.prisma.db.refreshToken.findUnique({ where: { id } });
+    const stored = await this.prisma.db.refreshToken.findUnique({
+      where: { id },
+      include: { session: true },
+    });
     const tokenHash = this.hashRefreshSecret(secret);
-    if (
-      !stored ||
-      stored.tokenHash !== tokenHash ||
-      stored.revokedAt ||
-      stored.expiresAt < new Date()
-    ) {
+    if (!stored || stored.tokenHash !== tokenHash) {
       await this.prisma.db.auditEvent.create({
-        data: { actorType: 'SYSTEM', action: 'auth.refresh_rejected', ipAddress },
+        data: {
+          actorType: 'SYSTEM',
+          action: 'auth.refresh_rejected',
+          ipAddress: context.ipAddress,
+        },
+      });
+      throw new UnauthorizedException('invalid refresh token');
+    }
+
+    if (stored.revokedAt !== null) {
+      await this.revokeSession(stored.sessionId, 'refresh_token_reuse', context);
+      await this.prisma.db.auditEvent.create({
+        data: {
+          actorUserId: stored.userId,
+          action: 'auth.refresh_reuse_detected',
+          resourceType: 'session',
+          resourceId: stored.sessionId,
+          ipAddress: context.ipAddress,
+        },
+      });
+      throw new UnauthorizedException('invalid refresh token');
+    }
+
+    if (stored.expiresAt < new Date() || stored.session.revokedAt !== null) {
+      await this.prisma.db.auditEvent.create({
+        data: {
+          actorType: 'SYSTEM',
+          action: 'auth.refresh_rejected',
+          metadata: { expired: stored.expiresAt < new Date() },
+          ipAddress: context.ipAddress,
+        },
       });
       throw new UnauthorizedException('invalid refresh token');
     }
 
     const user = await this.prisma.db.user.findUniqueOrThrow({ where: { id: stored.userId } });
-    const tokens = await this.issueTokens(user.id, user.email, ipAddress);
-    await this.prisma.db.refreshToken.update({
-      where: { id: stored.id },
-      data: { revokedAt: new Date() },
+    const tokens = await this.mintTokens(stored.sessionId, user.id, user.email);
+    await this.prisma.db.$transaction([
+      this.prisma.db.refreshToken.update({
+        where: { id: stored.id },
+        data: { revokedAt: new Date() },
+      }),
+      this.prisma.db.session.update({
+        where: { id: stored.sessionId },
+        data: { lastSeenAt: new Date() },
+      }),
+    ]);
+    return tokens;
+  }
+
+  /**
+   * Ends the session the refresh token belongs to. Idempotent and quiet: an
+   * unknown or already-revoked token returns the same nothing, so logout cannot
+   * be used to probe which tokens exist.
+   */
+  async logout(dto: LogoutDto, context: RequestContext = {}): Promise<void> {
+    const [id] = dto.refreshToken.split('.');
+    if (!id) return;
+    const stored = await this.prisma.db.refreshToken.findUnique({
+      where: { id },
+      include: { session: true },
+    });
+    if (!stored) return;
+    if (stored.session.revokedAt === null) {
+      await this.revokeSession(stored.sessionId, 'logout', context);
+      await this.prisma.db.auditEvent.create({
+        data: {
+          actorUserId: stored.userId,
+          action: 'auth.logout',
+          resourceType: 'session',
+          resourceId: stored.sessionId,
+          ipAddress: context.ipAddress,
+        },
+      });
+    }
+  }
+
+  /** Revokes a session and every refresh token minted from it. */
+  private async revokeSession(
+    sessionId: string,
+    reason: string,
+    context: RequestContext,
+  ): Promise<void> {
+    const now = new Date();
+    await this.prisma.db.$transaction([
+      this.prisma.db.session.updateMany({
+        where: { id: sessionId, revokedAt: null },
+        data: { revokedAt: now, revokedReason: reason },
+      }),
+      this.prisma.db.refreshToken.updateMany({
+        where: { sessionId, revokedAt: null },
+        data: { revokedAt: now },
+      }),
+    ]);
+    void context;
+  }
+
+  private async startSession(
+    userId: string,
+    email: string,
+    context: RequestContext,
+  ): Promise<AuthTokens> {
+    const session = await this.prisma.db.session.create({
+      data: {
+        userId,
+        userAgent: context.userAgent?.slice(0, 500),
+        ipAddress: context.ipAddress,
+      },
+    });
+    const tokens = await this.mintTokens(session.id, userId, email);
+    await this.prisma.db.auditEvent.create({
+      data: {
+        actorUserId: userId,
+        action: 'auth.login',
+        resourceType: 'session',
+        resourceId: session.id,
+        metadata: { email },
+        ipAddress: context.ipAddress,
+      },
     });
     return tokens;
   }
 
-  private async issueTokens(
-    userId: string,
-    email: string,
-    ipAddress?: string,
-  ): Promise<AuthTokens> {
-    const payload: AccessTokenPayload = { sub: userId, email, type: 'access' };
+  private async mintTokens(sessionId: string, userId: string, email: string): Promise<AuthTokens> {
+    const payload: AccessTokenPayload = { sub: userId, email, type: 'access', sid: sessionId };
     const accessToken = await this.jwt.signAsync(payload, { expiresIn: ACCESS_TOKEN_TTL_SECONDS });
 
     const secret = randomBytes(32).toString('base64url');
@@ -116,16 +247,9 @@ export class AuthService {
       data: {
         id,
         userId,
+        sessionId,
         tokenHash: this.hashRefreshSecret(secret),
         expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_MS),
-      },
-    });
-    await this.prisma.db.auditEvent.create({
-      data: {
-        actorUserId: userId,
-        action: 'auth.login',
-        metadata: { email },
-        ipAddress,
       },
     });
     return {

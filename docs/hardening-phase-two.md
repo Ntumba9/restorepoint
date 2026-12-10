@@ -102,10 +102,11 @@ outbox guaranteed once-only enqueue now says what is actually true.
 the queue throw, asserts the row stays unpublished and nothing is enqueued, then
 asserts the next poll publishes it.
 
-**Still open:** the queue is standard, not FIFO, so two dispatchers racing the
-same row can both publish. That is a duplicate message, which is the failure the
-system is built to absorb. The alternative, a lease column with a claim timeout,
-needs a migration and is not in this branch.
+**Still open:** the queue is standard, not FIFO. Section 8 adds a lease so two
+dispatchers do not publish the same row at the same time, but a lease is a
+timestamp, not a lock: a dispatcher that stalls past the lease and then finishes
+can still publish a row another dispatcher has already published. That is the
+duplicate message the system is built to absorb, not a lost job.
 
 ## 5. Long jobs extend their own visibility timeout
 
@@ -186,12 +187,90 @@ clock, and that needs the dump to report progress, which pg_dump does not do.
 - The threat model gained the two rows this phase addresses, and its residual
   risk list now matches the code.
 
+## 8. Sessions, refresh-token reuse detection, logout, and the outbox lease
+
+**Found:** three gaps that shared one cause, the absence of a session concept.
+
+- Refresh tokens rotated, but nothing tied a token to a sign-in. Reuse of a
+  rotated token was detected and audited, and then nothing happened: the token
+  family stayed alive, so an attacker holding a stolen token kept minting new
+  pairs after the victim's client rotated once.
+- There was no way to end a session. An access token was valid for its full 15
+  minutes with no server-side check, and a stolen refresh token could be used
+  until it expired, 30 days later.
+- The outbox dispatcher had no way to tell "another dispatcher is publishing
+  this row right now" from "this row is free", so the only guard against a
+  double publish was luck.
+
+Also found: `refresh_tokens` had no `GRANT` to `restorepoint_app` since
+migration 0001. Every test connects as the database owner, so the missing grant
+never showed. Any deployment that connects as the app role would have failed on
+its first refresh.
+
+**Changed:**
+
+- Migration `0006_sessions_and_outbox_lease.sql` adds a `sessions` table (id,
+  user, created_at, last_seen_at, revoked_at, revoked_reason, user_agent,
+  ip_address), adds `refresh_tokens.session_id` (backfilled one session per
+  existing token, then `SET NOT NULL` with a foreign key), and adds
+  `outbox_events.claimed_at` plus `attempts`. It is idempotent against 0001-0005
+  and grants `sessions` and `refresh_tokens` to the app role.
+- `apps/api/src/auth/auth.service.ts` starts a session on register and login,
+  puts the session id in the access token, and on refresh: a token whose session
+  is revoked, or a token that has already been rotated, revokes the whole
+  session and every token in it, writes `auth.refresh_reuse_detected`, and
+  answers 401. Expiry and already-revoked-token behaviour is unchanged.
+- `POST /v1/auth/logout` takes the refresh token, revokes its session and all its
+  tokens, writes `auth.logout`, and answers 204. It is idempotent: calling it
+  twice, or after the session is already gone, still answers 204 and does not
+  disclose whether the token was real.
+- `apps/api/src/auth/jwt-auth.guard.ts` now checks the token's session on every
+  request: a token with no `sid`, or one whose session is missing, revoked, or
+  belongs to another user, is refused with 401. Revocation is therefore
+  immediate, not "within 15 minutes".
+- `apps/worker/src/outbox/dispatcher.ts` leases a row before publishing:
+  `claimed_at` is set, `attempts` is incremented, and another dispatcher skips
+  the row until the lease lapses (60 seconds by default, `leaseMs` to override).
+  A send failure clears the lease so the next poll retries at once. The stamp is
+  still last, so a crash between publish and stamp re-sends rather than loses.
+
+**Proved by:**
+
+- `apps/api/test/auth.integration.ts` (live API against embedded PostgreSQL with
+  the real migrations): reuse detection kills the rest of the family (the token
+  the rotation issued is refused), the access token from the revoked session is
+  refused, logout answers 204, refresh and access tokens both fail after logout,
+  a second logout still answers 204, and the audit table shows
+  `auth.refresh_reuse_detected` and `auth.logout`. A session row exists per
+  sign-in.
+- `apps/worker/test/backup.integration.ts`: a row under a live lease is not
+  published; the same row is picked up once the lease has lapsed.
+
+**Still open, stated plainly:**
+
+- **This signs everyone out once.** Access tokens minted before the deploy carry
+  no `sid`, so the guard refuses them; refresh tokens keep working, because the
+  migration gives each one a session. Users see one 401 and a refresh, or a new
+  login if their refresh token is already stale.
+- Sessions never expire on their own. `last_seen_at` is recorded and idle
+  timeout is not enforced, so a session lives until logout or reuse detection.
+- There is no "sign out everywhere" endpoint and no device list. Revoking all of
+  a user's sessions is a database operation today.
+- Reuse detection only fires when a stale token is presented. A stolen token
+  used by an attacker while the victim never rotates again stays valid.
+- The outbox lease records `attempts` but nothing caps it: a row that keeps
+  failing is retried on every poll forever, with no dead-letter and no alert.
+  The failure is loud in the log (`outbox_publish_failed`), not silent.
+- No new environment variables. The lease duration is a code constant.
+- `sessions` and `refresh_tokens` are user-scoped, not organisation-scoped, and
+  they carry no row-level security policy. That matches `users`, which has never
+  had one; the isolation guarantee for these tables is the query filter, not the
+  database. Organisation-scoped tables are the ones under RLS.
+
 ## Not in this branch, and why
 
 | Item                                                     | Why not                                                           |
 | -------------------------------------------------------- | ----------------------------------------------------------------- |
-| Session and token-family revocation, logout endpoint     | needs a migration (new table or column)                           |
-| Outbox lease column instead of publish-then-stamp        | needs a migration                                                 |
 | Redis-backed rate limiting                               | new paid service                                                  |
 | Backup schedules and retention execution                 | needs a scheduler component, EventBridge or in-worker, a decision |
 | Next.js dashboard, OpenAPI document, metrics and tracing | not started; listed in the phase one audit                        |
@@ -200,9 +279,13 @@ clock, and that needs the dump to report progress, which pg_dump does not do.
 ## Verification run for this branch
 
 - `npm run test:unit`: 56 assertions, all pass, including the four new files.
-- `npm run test:integration`: rls, auth (with the new 429 checks), instances,
-  backup (with the new outbox failure checks), verification, restore,
-  restores-api. The dump-dependent sections of the backup, verification and
+- `npm run test:integration:migrations`: 17 checks, replaying 0001-0005, filling
+  in users, tokens and an outbox row, then applying 0006 and asserting the
+  backfill, the NOT NULL, the foreign key, the outbox columns, the app-role
+  grants, and that a second run is a no-op.
+- `npm run test:integration`: rls, auth (with the new 429 checks, reuse
+  detection, logout and session checks), instances, backup (with the new outbox
+  failure and lease checks), verification, restore, restores-api. The dump-dependent sections of the backup, verification and
   restore suites skip locally because the workstation has PostgreSQL 14 client
   tools against a server major of 19; CI runs them with matching tools.
 - CI on the branch is the authoritative run; the link is in the pull request.

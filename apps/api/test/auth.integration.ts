@@ -216,6 +216,56 @@ async function main(): Promise<void> {
     const reuse = await post('/auth/refresh', { refreshToken });
     check('reused refresh token rejected with 401', reuse.status === 401, `status=${reuse.status}`);
 
+    // Reuse detection ends the family, not just the replayed token.
+    const afterReuse = await post('/auth/refresh', {
+      refreshToken: refreshed.body.refreshToken as string,
+    });
+    check(
+      'reuse detection revokes the rest of the family',
+      afterReuse.status === 401,
+      `status=${afterReuse.status}`,
+    );
+    const deadAccess = await get('/organisations/current', {
+      authorization: `Bearer ${refreshed.body.accessToken as string}`,
+      'x-organisation-id': orgAId,
+    });
+    check(
+      'access token from a revoked session is rejected',
+      deadAccess.status === 401,
+      `status=${deadAccess.status}`,
+    );
+
+    // Logout ends the session the refresh token belongs to.
+    const secondLogin = await post('/auth/login', {
+      email: 'ownera@example.com',
+      password: 'correct horse battery',
+    });
+    const logout = await post('/auth/logout', {
+      refreshToken: secondLogin.body.refreshToken as string,
+    });
+    check('logout returns 204', logout.status === 204, `status=${logout.status}`);
+    const refreshAfterLogout = await post('/auth/refresh', {
+      refreshToken: secondLogin.body.refreshToken as string,
+    });
+    check(
+      'refresh after logout rejected with 401',
+      refreshAfterLogout.status === 401,
+      `status=${refreshAfterLogout.status}`,
+    );
+    const accessAfterLogout = await get('/organisations/current', {
+      authorization: `Bearer ${secondLogin.body.accessToken as string}`,
+      'x-organisation-id': orgAId,
+    });
+    check(
+      'access token after logout rejected with 401',
+      accessAfterLogout.status === 401,
+      `status=${accessAfterLogout.status}`,
+    );
+    const logoutAgain = await post('/auth/logout', {
+      refreshToken: secondLogin.body.refreshToken as string,
+    });
+    check('logout is idempotent', logoutAgain.status === 204, `status=${logoutAgain.status}`);
+
     // Audit trail.
     const audit = await admin.query(
       'SELECT action, count(*)::int AS n FROM audit_events GROUP BY action ORDER BY action',
@@ -232,6 +282,18 @@ async function main(): Promise<void> {
     check(
       'audit: auth.login_failed written for wrong password',
       (actions['auth.login_failed'] ?? 0) >= 1,
+    );
+    check(
+      'audit: auth.refresh_reuse_detected written',
+      (actions['auth.refresh_reuse_detected'] ?? 0) >= 1,
+      JSON.stringify(actions),
+    );
+    check('audit: auth.logout written', (actions['auth.logout'] ?? 0) >= 1);
+    const sessions = await admin.query('SELECT count(*)::int AS n FROM sessions');
+    check(
+      'every sign-in created a session',
+      Number(sessions.rows[0]?.n ?? 0) >= 3,
+      String(sessions.rows[0]?.n),
     );
     // Rate limiting: a burst of failed logins must stop being answered.
     let limited = 0;

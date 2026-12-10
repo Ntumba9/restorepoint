@@ -38,6 +38,21 @@ export class JwtAuthGuard implements CanActivate {
       throw new UnauthorizedException('wrong token type');
     }
 
+    // The session is checked on every request so logout and reuse detection
+    // take effect at once rather than when the access token expires. Tokens
+    // minted before sessions existed carry no sid and are refused: deploying
+    // this signs everyone out once.
+    if (typeof payload.sid !== 'string' || payload.sid === '') {
+      throw new UnauthorizedException('invalid or expired token');
+    }
+    const session = await this.prisma.db.session.findUnique({
+      where: { id: payload.sid },
+      select: { revokedAt: true, userId: true },
+    });
+    if (session === null || session.revokedAt !== null || session.userId !== payload.sub) {
+      throw new UnauthorizedException('session ended');
+    }
+
     const organisationId = request.headers['x-organisation-id'];
     if (typeof organisationId !== 'string' || organisationId.length === 0) {
       throw new UnauthorizedException('x-organisation-id header required');
