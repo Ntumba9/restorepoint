@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { loadEnv } from '@restorepoint/config';
 import { AuthRateLimitGuard, RateLimiter } from '../common/rate-limit.guard';
+import { AccessTokenGuard } from './access-token.guard';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
@@ -20,6 +21,7 @@ const env = loadEnv(process.env);
   controllers: [AuthController],
   providers: [
     AuthService,
+    AccessTokenGuard,
     JwtAuthGuard,
     RolesGuard,
     {

@@ -2,7 +2,8 @@ import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from
 import { JwtService } from '@nestjs/jwt';
 import { Request } from 'express';
 import { PrismaService } from '../prisma/prisma.service';
-import { AccessTokenPayload, SessionUser } from './auth.types';
+import { verifyAccessToken } from './access-token';
+import { SessionUser } from './auth.types';
 
 export interface AuthenticatedRequest extends Request {
   sessionUser: SessionUser;
@@ -23,35 +24,7 @@ export class JwtAuthGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
-    const header = request.headers.authorization;
-    if (!header?.startsWith('Bearer ')) {
-      throw new UnauthorizedException('missing bearer token');
-    }
-
-    let payload: AccessTokenPayload;
-    try {
-      payload = await this.jwt.verifyAsync<AccessTokenPayload>(header.slice('Bearer '.length));
-    } catch {
-      throw new UnauthorizedException('invalid or expired token');
-    }
-    if (payload.type !== 'access') {
-      throw new UnauthorizedException('wrong token type');
-    }
-
-    // The session is checked on every request so logout and reuse detection
-    // take effect at once rather than when the access token expires. Tokens
-    // minted before sessions existed carry no sid and are refused: deploying
-    // this signs everyone out once.
-    if (typeof payload.sid !== 'string' || payload.sid === '') {
-      throw new UnauthorizedException('invalid or expired token');
-    }
-    const session = await this.prisma.db.session.findUnique({
-      where: { id: payload.sid },
-      select: { revokedAt: true, userId: true },
-    });
-    if (session === null || session.revokedAt !== null || session.userId !== payload.sub) {
-      throw new UnauthorizedException('session ended');
-    }
+    const payload = await verifyAccessToken(this.jwt, this.prisma, request);
 
     const organisationId = request.headers['x-organisation-id'];
     if (typeof organisationId !== 'string' || organisationId.length === 0) {

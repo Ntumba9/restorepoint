@@ -20,3 +20,12 @@ export interface SessionUser {
   organisationId: string;
   role: Role;
 }
+
+/**
+ * What a client needs to start using the API: who it is signed in as, and the
+ * organisations it may name in x-organisation-id.
+ */
+export interface SessionDescription {
+  user: { id: string; email: string; name: string };
+  organisations: { id: string; name: string; slug: string; role: Role }[];
+}
