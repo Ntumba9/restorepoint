@@ -8,14 +8,15 @@ import {
 import { Client } from 'pg';
 import { loadEnv } from '@restorepoint/config';
 import {
-  assertTargetHostAllowed,
   buildTargetSsl,
   loadTargetCa,
   Prisma,
+  resolveTargetHost,
   TargetHostRejected,
   withOrganisationContext,
   writeAuditEvent,
 } from '@restorepoint/database';
+import type { ResolvedTargetHost } from '@restorepoint/database';
 import { SessionUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { AWS_DRIVERS } from '../aws/aws.module';
@@ -41,14 +42,16 @@ export async function checkConnection(target: {
   password: string;
   sslMode: string;
   caPem?: string;
+  /** Pinned address; the host above stays the identity for TLS. */
+  address?: string;
 }): Promise<ConnectionCheckResult> {
   const client = new Client({
-    host: target.host,
+    host: target.address ?? target.host,
     port: target.port,
     user: target.username,
     password: target.password,
     database: target.databaseName,
-    ssl: buildTargetSsl(target.sslMode, target.caPem),
+    ssl: buildTargetSsl(target.sslMode, target.caPem, target.host),
     connectionTimeoutMillis: 10_000,
   });
   try {
@@ -77,9 +80,9 @@ export class DatabaseInstancesService {
    * private addresses unless the deployment opts in. Runs before the
    * connection check so a refused host is never dialled.
    */
-  private async assertHostAllowed(host: string): Promise<void> {
+  private async resolveHost(host: string): Promise<ResolvedTargetHost> {
     try {
-      await assertTargetHostAllowed(host, {
+      return await resolveTargetHost(host, {
         allowPrivate: this.env.ALLOW_PRIVATE_DATABASE_HOSTS,
       });
     } catch (error) {
@@ -89,9 +92,10 @@ export class DatabaseInstancesService {
   }
 
   async register(user: SessionUser, dto: RegisterDatabaseInstanceDto) {
-    await this.assertHostAllowed(dto.host);
+    const pinned = await this.resolveHost(dto.host);
     const check = await checkConnection({
       ...dto,
+      address: pinned.address,
       caPem: loadTargetCa(this.env.TARGET_CA_PEM_PATH),
     });
     const secretName = `${this.env.DB_CREDENTIALS_SECRET_PREFIX}${user.organisationId}/${dto.name}`;
@@ -169,10 +173,11 @@ export class DatabaseInstancesService {
       const password = await this.aws.secretStore.getDatabaseCredentials(
         instance.credentialSecretRef,
       );
-      await this.assertHostAllowed(instance.host);
+      const pinned = await this.resolveHost(instance.host);
       const check = await checkConnection({
         ...instance,
         password,
+        address: pinned.address,
         caPem: loadTargetCa(this.env.TARGET_CA_PEM_PATH),
       });
       const updated = await tx.databaseInstance.update({

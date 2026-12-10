@@ -8,7 +8,12 @@
  */
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { assertTargetHostAllowed, checkAddress, TargetHostRejected } from '../src/target-host';
+import {
+  assertTargetHostAllowed,
+  checkAddress,
+  resolveTargetHost,
+  TargetHostRejected,
+} from '../src/target-host';
 
 test('loopback is refused by default and allowed for a local database on request', () => {
   assert.match(String(checkAddress('127.0.0.1')), /loopback/);
@@ -75,4 +80,18 @@ test('an allowed literal passes and private hosts pass when the deployment opts 
   await assertTargetHostAllowed('8.8.8.8');
   await assertTargetHostAllowed('10.0.0.5', { allowPrivate: true });
   await assertTargetHostAllowed('127.0.0.1', { allowPrivate: true });
+});
+
+test('resolution returns the address to pin, not just a verdict', async () => {
+  const pinned = await resolveTargetHost('localhost', { allowPrivate: true });
+  assert.equal(pinned.host, 'localhost', 'the registered host stays the TLS identity');
+  assert.ok(['127.0.0.1', '::1'].includes(pinned.address), pinned.address);
+
+  const literal = await resolveTargetHost('8.8.8.8');
+  assert.deepEqual(literal, { host: '8.8.8.8', address: '8.8.8.8' });
+});
+
+test('a refused host resolves to nothing', async () => {
+  await assert.rejects(() => resolveTargetHost('169.254.169.254'), TargetHostRejected);
+  await assert.rejects(() => resolveTargetHost('127.0.0.1'), TargetHostRejected);
 });

@@ -22,20 +22,29 @@ export type TargetSslMode = 'disable' | 'require' | 'verify-full';
 export interface TargetSslOptions {
   rejectUnauthorized: boolean;
   ca?: string;
+  servername?: string;
 }
 
-export function buildTargetSsl(sslMode: string, caPem?: string): false | TargetSslOptions {
+export function buildTargetSsl(
+  sslMode: string,
+  caPem?: string,
+  servername?: string,
+): false | TargetSslOptions {
   if (sslMode === 'disable') return false;
+  // The connection is opened against a pinned address, so the registered
+  // hostname has to be supplied explicitly for the certificate to be checked
+  // against it rather than against the address.
+  const name = servername === undefined ? {} : { servername };
   if (sslMode === 'verify-full') {
     // With no explicit CA the client verifies against the system trust store.
     return caPem === undefined
-      ? { rejectUnauthorized: true }
-      : { rejectUnauthorized: true, ca: caPem };
+      ? { rejectUnauthorized: true, ...name }
+      : { rejectUnauthorized: true, ca: caPem, ...name };
   }
   // 'require' and anything unrecognised: encrypt without verifying, which is
   // the libpq meaning of require. Registration validates sslMode, so the
   // fallback only covers rows written before that validation existed.
-  return { rejectUnauthorized: false };
+  return { rejectUnauthorized: false, ...name };
 }
 
 let cachedCa: { path: string; pem: string } | undefined;
@@ -61,10 +70,17 @@ export function loadTargetCa(path: string | undefined): string | undefined {
  * enough for verify-full: without PGSSLROOTCERT libpq looks for
  * ~/.postgresql/root.crt and fails, so a configured CA must be passed too.
  */
-export function pgSslEnv(sslMode: string, caPath: string | undefined): Record<string, string> {
+export function pgSslEnv(
+  sslMode: string,
+  caPath: string | undefined,
+  address?: string,
+): Record<string, string> {
   const env: Record<string, string> = { PGSSLMODE: sslMode };
   if (caPath !== undefined && caPath !== '' && sslMode === 'verify-full') {
     env.PGSSLROOTCERT = caPath;
   }
+  // libpq connects to PGHOSTADDR when it is set and still uses the --host value
+  // for the certificate identity, which is the same split the Node clients use.
+  if (address !== undefined && address !== '') env.PGHOSTADDR = address;
   return env;
 }

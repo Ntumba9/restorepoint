@@ -138,3 +138,22 @@ test('require accepts the same self-signed server, because it does not verify', 
     assert.equal(error, null);
   });
 });
+
+test('verify-full carries the registered hostname when the address is pinned', () => {
+  const ssl = buildTargetSsl('verify-full', CERT, 'db.example.test');
+  assert.notEqual(ssl, false);
+  assert.equal(typeof ssl === 'object' && ssl.servername, 'db.example.test');
+  assert.equal(typeof ssl === 'object' && ssl.rejectUnauthorized, true);
+});
+
+test('libpq gets the pinned address alongside the hostname', () => {
+  assert.deepEqual(pgSslEnv('verify-full', '/etc/rp/ca.pem', '10.1.2.3'), {
+    PGSSLMODE: 'verify-full',
+    PGSSLROOTCERT: '/etc/rp/ca.pem',
+    PGHOSTADDR: '10.1.2.3',
+  });
+  assert.deepEqual(pgSslEnv('require', undefined, '10.1.2.3'), {
+    PGSSLMODE: 'require',
+    PGHOSTADDR: '10.1.2.3',
+  });
+});

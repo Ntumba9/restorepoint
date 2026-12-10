@@ -12,6 +12,8 @@ export interface RestoreConnection {
   sslMode: string;
   /** Path to a PEM bundle for verify-full; passed to libpq as PGSSLROOTCERT. */
   caPath?: string;
+  /** Pinned address; libpq connects here and uses host for the certificate. */
+  address?: string;
 }
 
 export interface RestoreResult {
@@ -52,7 +54,7 @@ export async function restoreArchive(
     env: {
       ...process.env,
       PGPASSWORD: connection.password,
-      ...pgSslEnv(connection.sslMode, connection.caPath),
+      ...pgSslEnv(connection.sslMode, connection.caPath, connection.address),
     },
     stdio: ['pipe', 'ignore', 'pipe'],
   });

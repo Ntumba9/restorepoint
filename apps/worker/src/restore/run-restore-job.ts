@@ -6,8 +6,8 @@ import { once } from 'node:events';
 import { setInterval as setIntervalTimer, clearInterval as clearIntervalTimer } from 'node:timers';
 import type { Prisma, PrismaClient } from '@restorepoint/database';
 import {
-  assertTargetHostAllowed,
   loadTargetCa,
+  resolveTargetHost,
   TargetHostRejected,
   writeAuditEvent,
 } from '@restorepoint/database';
@@ -200,9 +200,10 @@ export async function runRestore(
     // Same host policy as the API: a row that predates the policy is still
     // refused here, and a refusal is permanent rather than retried.
     try {
-      await assertTargetHostAllowed(server.host, {
+      const pinned = await resolveTargetHost(server.host, {
         allowPrivate: deps.env.ALLOW_PRIVATE_DATABASE_HOSTS,
       });
+      server.address = pinned.address;
     } catch (error) {
       if (error instanceof TargetHostRejected) {
         throw new RestoreFailure('TARGET_UNAVAILABLE', error.message, false);
@@ -262,6 +263,7 @@ export async function runRestore(
         databaseName: target.databaseName,
         sslMode: server.sslMode,
         caPath: deps.env.TARGET_CA_PEM_PATH,
+        address: server.address,
       },
       createReadStream(dumpPath),
     );

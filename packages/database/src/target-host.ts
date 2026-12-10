@@ -112,6 +112,13 @@ function isIpLiteral(host: string): boolean {
   return isIPv4(host) || isIPv6(host);
 }
 
+export interface ResolvedTargetHost {
+  /** The host as registered, used for TLS identity and for the certificate. */
+  host: string;
+  /** The address the connection actually opens, so a second lookup cannot differ. */
+  address: string;
+}
+
 /**
  * Validates the host's syntax and every address it resolves to. Throws
  * TargetHostRejected with a reason that is safe to return to the caller: it
@@ -121,6 +128,20 @@ export async function assertTargetHostAllowed(
   host: string,
   options: HostPolicyOptions = {},
 ): Promise<void> {
+  await resolveTargetHost(host, options);
+}
+
+/**
+ * The same validation, returning the address to connect to. Connections use
+ * this pinned address rather than the hostname so a DNS answer that changes
+ * between the check and the connect cannot move the connection somewhere the
+ * policy refused. TLS still verifies the registered hostname, which is passed
+ * separately as the server name.
+ */
+export async function resolveTargetHost(
+  host: string,
+  options: HostPolicyOptions = {},
+): Promise<ResolvedTargetHost> {
   const trimmed = host.trim();
   if (trimmed === '' || trimmed.length > 253) {
     throw new TargetHostRejected('host must be between 1 and 253 characters');
@@ -132,7 +153,7 @@ export async function assertTargetHostAllowed(
   if (isIpLiteral(trimmed)) {
     const reason = checkAddress(trimmed, options);
     if (reason !== null) throw new TargetHostRejected(`host address is not allowed: ${reason}`);
-    return;
+    return { host: trimmed, address: trimmed };
   }
 
   let addresses: Array<{ address: string }>;
@@ -147,4 +168,7 @@ export async function assertTargetHostAllowed(
     const reason = checkAddress(entry.address, options);
     if (reason !== null) throw new TargetHostRejected(`host address is not allowed: ${reason}`);
   }
+  const first = addresses[0];
+  if (first === undefined) throw new TargetHostRejected('host does not resolve');
+  return { host: trimmed, address: first.address };
 }

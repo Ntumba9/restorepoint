@@ -37,6 +37,8 @@ export interface PgDumpTarget {
   sslMode: string;
   /** Path to a PEM bundle for verify-full; passed to libpq as PGSSLROOTCERT. */
   caPath?: string;
+  /** Pinned address; libpq connects here and uses host for the certificate. */
+  address?: string;
 }
 
 /**
@@ -77,7 +79,7 @@ export async function* streamPgDump(
     env: {
       ...process.env,
       PGPASSWORD: target.password,
-      ...pgSslEnv(target.sslMode, target.caPath),
+      ...pgSslEnv(target.sslMode, target.caPath, target.address),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
     // Own process group, so an abort can take the whole tree down. pg_dump is

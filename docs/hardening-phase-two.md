@@ -63,9 +63,8 @@ failure, not a retry.
 existing instances suite, which registers localhost instances with the opt-in
 flag and still passes.
 
-**Still open:** DNS rebinding between the check and the connection is narrowed
-but not closed; the connection uses the hostname, so a record can change between
-the two. Pinning the resolved address is the next step.
+**Still open:** none for the policy itself. The rebinding window is closed
+separately, see section 7.
 
 ## 3. Authentication endpoints are rate limited
 
@@ -127,6 +126,29 @@ pass because recovery drives visibility explicitly.
 still holds the message until the extension expires. The stale-job sweeper covers
 the metadata side.
 
+## 7. Connections use a pinned address, not a second lookup
+
+**Found:** the policy resolved the host and then the driver resolved it again.
+A record that changed between the two put the connection somewhere the policy
+never saw.
+
+**Changed:** the policy now returns the address it validated
+(`resolveTargetHost`), and every connection opens that address. The registered
+hostname is passed separately as the TLS server name, so `verify-full` still
+checks the certificate against the name the operator registered, and libpq gets
+`PGHOSTADDR` for the same split. A backup reuses the address the pre-flight
+validated rather than resolving again for the dump.
+
+**Proved by:** `packages/database/test/target-host.unit.test.ts` asserts that
+resolution returns both the hostname and a pinned address and that a refused
+host returns nothing; `target-tls.unit.test.ts` asserts the server name and
+`PGHOSTADDR` are carried through. The instances, backup and restores-api suites
+still pass with every connection pinned.
+
+**Still open:** the pin lasts for one connection. A long restore re-resolves if
+it opens a second connection, which is the correct trade: pinning across a
+multi-hour job would break a legitimate failover.
+
 ## 6. A backup job has a deadline, and shutdown has one too
 
 **Found:** nothing bounded a dump. A wedged pg_dump held a worker and a
@@ -177,7 +199,7 @@ clock, and that needs the dump to report progress, which pg_dump does not do.
 
 ## Verification run for this branch
 
-- `npm run test:unit`: 52 assertions, all pass, including the four new files.
+- `npm run test:unit`: 56 assertions, all pass, including the four new files.
 - `npm run test:integration`: rls, auth (with the new 429 checks), instances,
   backup (with the new outbox failure checks), verification, restore,
   restores-api. The dump-dependent sections of the backup, verification and

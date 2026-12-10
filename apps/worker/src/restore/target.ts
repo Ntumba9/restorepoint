@@ -10,6 +10,8 @@ export interface TargetServer {
   password: string;
   sslMode: string;
   maintenanceDatabase: string;
+  /** Pinned address; the host above stays the identity for TLS. */
+  address?: string;
   /** PEM bundle for verify-full; unset means the system trust store. */
   caPem?: string;
 }
@@ -37,12 +39,12 @@ export function targetDatabaseName(prefix: string, jobId: string): string {
 
 function clientFor(server: TargetServer, database: string): Client {
   return new Client({
-    host: server.host,
+    host: server.address ?? server.host,
     port: server.port,
     user: server.username,
     password: server.password,
     database,
-    ssl: buildTargetSsl(server.sslMode, server.caPem),
+    ssl: buildTargetSsl(server.sslMode, server.caPem, server.host),
     connectionTimeoutMillis: 15_000,
   });
 }

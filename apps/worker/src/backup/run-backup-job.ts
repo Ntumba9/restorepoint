@@ -2,9 +2,9 @@ import { setInterval as setIntervalTimer, clearInterval as clearIntervalTimer } 
 import { Client } from 'pg';
 import type { PrismaClient, Prisma } from '@restorepoint/database';
 import {
-  assertTargetHostAllowed,
   buildTargetSsl,
   loadTargetCa,
+  resolveTargetHost,
   writeAuditEvent,
 } from '@restorepoint/database';
 import type { Env } from '@restorepoint/config';
@@ -33,6 +33,9 @@ export interface BackupWorkerDeps {
 export interface PreflightResult {
   engineVersion: string;
   sizeEstimateBytes: number;
+  /** Address the pre-flight connected to. The dump reuses it so both stages
+   * reach the same host even if DNS changes in between. */
+  address: string;
 }
 
 export type RunOutcome =
@@ -55,17 +58,17 @@ export async function preflight(
     credentialSecretRef: string;
   },
 ): Promise<PreflightResult> {
-  await assertTargetHostAllowed(instance.host, {
+  const pinned = await resolveTargetHost(instance.host, {
     allowPrivate: deps.env.ALLOW_PRIVATE_DATABASE_HOSTS,
   });
   const password = await deps.secretStore.getDatabaseCredentials(instance.credentialSecretRef);
   const client = new Client({
-    host: instance.host,
+    host: pinned.address,
     port: instance.port,
     user: instance.username,
     password,
     database: instance.databaseName,
-    ssl: buildTargetSsl(instance.sslMode, loadTargetCa(deps.env.TARGET_CA_PEM_PATH)),
+    ssl: buildTargetSsl(instance.sslMode, loadTargetCa(deps.env.TARGET_CA_PEM_PATH), instance.host),
     connectionTimeoutMillis: 10_000,
   });
   try {
@@ -87,7 +90,11 @@ export async function preflight(
       error.name = 'PgDumpVersionMismatch';
       throw error;
     }
-    return { engineVersion, sizeEstimateBytes: Number(size.rows[0]?.size ?? 0) };
+    return {
+      engineVersion,
+      sizeEstimateBytes: Number(size.rows[0]?.size ?? 0),
+      address: pinned.address,
+    };
   } finally {
     await client.end().catch(() => undefined);
   }
@@ -243,6 +250,7 @@ export async function runBackupJob(
           databaseName: instance.databaseName,
           sslMode: instance.sslMode,
           caPath: deps.env.TARGET_CA_PEM_PATH,
+          address: pre.address,
         },
         { signal: dumpAbort.signal },
       ),
