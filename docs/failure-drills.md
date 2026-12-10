@@ -84,6 +84,14 @@ after, recovery timestamp, failure classification, and the artifact key, version
 and checksum. The drill fails if any line contains the source password, the
 connection string or the secret reference.
 
+## Signals
+
+`SIGTERM` and `SIGINT` are both wired to the same shutdown path in
+`apps/worker/src/main.ts`: stop receiving, wait for the job in hand up to
+`WORKER_DRAIN_TIMEOUT_MS`, then stop the children and exit. The drills send
+`SIGTERM` to the worker. `SIGINT` reaches the same function but has no drill of
+its own, so it rests on inspection of that wiring rather than on a test.
+
 ## What is not proven
 
 - **AWS.** No drill runs against real SQS, S3 or KMS. The queue and secret store
