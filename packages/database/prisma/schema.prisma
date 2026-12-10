@@ -181,6 +181,9 @@ model BackupJob {
   startedAt DateTime? @map("started_at")
   completedAt DateTime? @map("completed_at")
   heartbeatAt DateTime? @map("heartbeat_at")
+  // Verification attempts are counted separately from dump attempts: a
+  // retried read is not a retried backup.
+  verificationAttempts Int @default(0) @map("verification_attempts")
   organisation       Organisation     @relation(fields: [organisationId], references: [id], onDelete: Cascade)
   databaseInstance DatabaseInstance @relation(fields: [databaseInstanceId], references: [id])
   schedule           BackupSchedule?  @relation(fields: [scheduleId], references: [id])

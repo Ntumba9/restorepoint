@@ -6,6 +6,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { Prisma, withOrganisationContext, writeAuditEvent } from '@restorepoint/database';
+import { isRestorable } from './restorable';
 import { SessionUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -85,7 +86,7 @@ export class BackupJobsService {
           organisationId: user.organisationId,
           ...(instanceId ? { databaseInstanceId: instanceId } : {}),
         },
-        include: { artifact: true },
+        include: { artifact: true, verificationRuns: { orderBy: { startedAt: 'asc' } } },
         orderBy: { queuedAt: 'desc' },
         take: 100,
       });
@@ -97,7 +98,7 @@ export class BackupJobsService {
     return withOrganisationContext(this.prisma.db, user, async (tx) => {
       const job = await tx.backupJob.findFirst({
         where: { id, organisationId: user.organisationId },
-        include: { artifact: true },
+        include: { artifact: true, verificationRuns: { orderBy: { startedAt: 'asc' } } },
       });
       if (!job) throw new NotFoundException('backup job not found');
       return this.toResponse(job);
@@ -124,6 +125,15 @@ export class BackupJobsService {
       engineVersion: string;
       uploadedAt: Date;
     } | null;
+    verificationRuns?: {
+      id: string;
+      method: string;
+      status: string;
+      recomputedSha256: string | null;
+      report: Prisma.JsonValue | null;
+      startedAt: Date;
+      finishedAt: Date | null;
+    }[];
   }) {
     return {
       id: job.id,
@@ -147,6 +157,18 @@ export class BackupJobsService {
             uploadedAt: job.artifact.uploadedAt,
           }
         : null,
+      // Only a VERIFIED backup may be restored; this flag is the same rule the
+      // restore engine enforces in Phase 7.
+      restorable: isRestorable(job),
+      verificationRuns: (job.verificationRuns ?? []).map((run) => ({
+        id: run.id,
+        method: run.method,
+        status: run.status,
+        recomputedSha256: run.recomputedSha256,
+        report: run.report,
+        startedAt: run.startedAt,
+        finishedAt: run.finishedAt,
+      })),
     };
   }
 }

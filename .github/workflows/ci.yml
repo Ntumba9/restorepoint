@@ -1,0 +1,49 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITLEAKS_ENABLE_COMMENTS: false
+      - name: credential-pattern grep
+        # Defence in depth alongside gitleaks: fail on credential-shaped
+        # literals. Test fakes are named itest-fake-* and excluded.
+        run: |
+          # Test directories and the documented .env.example legitimately
+          # carry fake local-only values; gitleaks covers them with its
+          # allowlist. Everything else must be clean.
+          if grep -rniE '(password|secret|token)\s*[:=]\s*["'"'"'][^"'"'"'{]{8,}' \
+            --include='*.ts' --include='*.sql' --include='*.prisma' --include='*.tf' \
+            . --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist \
+            --exclude-dir=test --exclude-dir=tests --exclude='.env.example' \
+            | grep -vE 'process\.env' ; then
+            echo 'credential-shaped literal found' >&2
+            exit 1
+          fi
+
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run format:check

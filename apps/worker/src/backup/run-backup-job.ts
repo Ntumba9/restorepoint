@@ -237,6 +237,10 @@ export async function runBackupJob(
           completedAt: new Date(),
           failureCategory: null,
           failureDetail: null,
+          // Release the backup worker's heartbeat lease. Verification claims
+          // the job by taking a fresh lease, so a heartbeat left behind here
+          // would make the job unclaimable until it went stale.
+          heartbeatAt: null,
         },
       });
       await tx.outboxEvent.create({

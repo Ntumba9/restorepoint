@@ -28,6 +28,12 @@ export class DatabaseInstancesController {
     return this.instances.get(user, id);
   }
 
+  @Get(':id/rpo')
+  @Roles(Role.VIEWER)
+  rpo(@CurrentUser() user: SessionUser, @Param('id') id: string) {
+    return this.instances.rpo(user, id);
+  }
+
   @Post(':id/check')
   @Roles(Role.OPERATOR)
   recheck(@CurrentUser() user: SessionUser, @Param('id') id: string) {

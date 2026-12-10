@@ -21,11 +21,12 @@
     "format:check": "prettier --check .",
     "localstack:init": "bash scripts/dev/localstack-init.sh",
     "seed": "bash scripts/dev/seed.sh",
-    "test:integration": "npm run test:integration:rls && npm run test:integration:auth && npm run test:integration:instances && npm run test:integration:backup",
+    "test:integration": "npm run test:integration:rls && npm run test:integration:auth && npm run test:integration:instances && npm run test:integration:backup && npm run test:integration:verification",
     "test:integration:rls": "tsx packages/database/test/rls.integration.ts",
     "test:integration:auth": "npm run build && tsx apps/api/test/auth.integration.ts",
     "test:integration:instances": "npm run build && tsx apps/api/test/instances.integration.ts",
-    "test:integration:backup": "npm run build:packages && tsx apps/worker/test/backup.integration.ts"
+    "test:integration:backup": "npm run build:packages && tsx apps/worker/test/backup.integration.ts",
+    "test:integration:verification": "npm run build:packages && tsx apps/worker/test/verification.integration.ts"
   },
   "devDependencies": {
     "@types/node": "^20.14.0",

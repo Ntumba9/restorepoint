@@ -155,6 +155,50 @@ export class DatabaseInstancesService {
     });
   }
 
+  /**
+   * Recovery point objective for one instance, counted from VERIFIED backups
+   * only: a backup that exists but never verified does not reduce the gap
+   * since the last restorable point.
+   */
+  async rpo(user: SessionUser, id: string) {
+    return withOrganisationContext(this.prisma.db, user, async (tx) => {
+      const instance = await tx.databaseInstance.findFirst({
+        where: { id, organisationId: user.organisationId },
+        select: { id: true, name: true },
+      });
+      if (!instance) throw new NotFoundException('database instance not found');
+
+      const lastVerified = await tx.backupJob.findFirst({
+        where: { databaseInstanceId: id, status: 'VERIFIED' },
+        orderBy: { completedAt: 'desc' },
+        select: { id: true, completedAt: true },
+      });
+      const verifiedBackups = await tx.backupJob.count({
+        where: { databaseInstanceId: id, status: 'VERIFIED' },
+      });
+      const unverifiedBackups = await tx.backupJob.count({
+        where: {
+          databaseInstanceId: id,
+          status: { in: ['VERIFYING', 'QUARANTINED', 'FAILED'] },
+        },
+      });
+      const lastVerifiedAt = lastVerified?.completedAt ?? null;
+      return {
+        databaseInstanceId: instance.id,
+        name: instance.name,
+        lastVerifiedBackupAt: lastVerifiedAt,
+        lastVerifiedBackupId: lastVerified?.id ?? null,
+        ageSeconds: lastVerifiedAt
+          ? Math.floor((Date.now() - lastVerifiedAt.getTime()) / 1000)
+          : null,
+        verifiedBackups,
+        unverifiedOrFailedBackups: unverifiedBackups,
+        // Honest framing: with no verified backup there is no recovery point.
+        recoveryPointAvailable: lastVerifiedAt !== null,
+      };
+    });
+  }
+
   private toResponse(
     instance: {
       id: string;

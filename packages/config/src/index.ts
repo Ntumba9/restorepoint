@@ -38,6 +38,12 @@ const envSchema = z.object({
   // Path to the pg_dump binary. Must match the source server's major version;
   // the pre-flight check enforces this and fails the job when it does not.
   PG_DUMP_BIN: z.string().default('pg_dump'),
+  // pg_restore binary used by the verification worker for `--list` structure
+  // checks. Must match the source server's major version, like pg_dump.
+  PG_RESTORE_BIN: z.string().default('pg_restore'),
+  // A verification that keeps failing to read the artifact is retried this
+  // many times before the job is failed.
+  VERIFICATION_MAX_ATTEMPTS: z.coerce.number().int().positive().default(3),
   // Heartbeat cadence while a job runs; a job with no heartbeat for
   // BACKUP_STALE_AFTER_MS is treated as crashed and re-driven.
   BACKUP_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().positive().default(30_000),

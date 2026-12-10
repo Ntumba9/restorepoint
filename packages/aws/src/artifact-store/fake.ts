@@ -102,6 +102,18 @@ export class FakeArtifactStore implements ArtifactStore {
       : undefined;
   }
 
+  /** Test helper: mutate a stored object's bytes in place (corruption at rest). */
+  corruptBytes(key: string, mutate: (bytes: Buffer) => Buffer): void {
+    const stored = this.objects.get(this.fullKey(key));
+    if (!stored) throw new Error(`NoSuchKey: ${key}`);
+    stored.bytes = mutate(Buffer.from(stored.bytes));
+  }
+
+  /** Test helper: remove an object behind the store's back (out-of-band delete). */
+  removeObject(key: string): void {
+    this.objects.delete(this.fullKey(key));
+  }
+
   /** Test introspection: raw bytes of a stored object. */
   getBytes(key: string): Buffer | undefined {
     return this.objects.get(this.fullKey(key))?.bytes;
