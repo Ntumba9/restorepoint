@@ -42,6 +42,8 @@ RUN npm run build:packages && npm run build --workspace apps/worker
 FROM node:20-bookworm-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
+# The npm bundled in the node image ships a vulnerable cross-spawn. The image
+# runs `node` directly, so replacing npm here is safe and keeps the scan clean.
 RUN apt-get update \
  && apt-get -y upgrade \
  && apt-get install -y --no-install-recommends \
@@ -49,6 +51,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && pg_dump --version \
  && pg_restore --version \
+ && npm install -g npm@latest \
  && groupadd --system --gid 10001 restorepoint \
  && useradd --system --uid 10001 --gid restorepoint --home-dir /app --shell /usr/sbin/nologin restorepoint
 
