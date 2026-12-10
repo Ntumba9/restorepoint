@@ -5,17 +5,20 @@
  * connecting as the least-privilege restorepoint_worker role.
  *
  * Covers: end-to-end backup with checksum + pg_restore --list validation,
- * duplicate claim handling, crash re-drive via heartbeat recovery, retry
- * backoff on an unreachable source, permanent failure on bad credentials,
- * and permanent failure on a missing database.
+ * duplicate claim handling, recovery after a worker process is killed
+ * mid-dump (see backup-crash-drill.ts), retry backoff on an unreachable
+ * source, permanent failure on bad credentials, and permanent failure on a
+ * missing database.
  *
- * Requires a pg_dump whose major version matches the embedded server (19).
- * Set PG_DUMP_BIN / PG_RESTORE_BIN; the suite SKIPs loudly without them.
+ * Requires pg_dump and pg_restore whose major versions cover the embedded
+ * server (19). Set PG_DUMP_BIN / PG_RESTORE_BIN; the suite SKIPs loudly
+ * without them unless REQUIRE_BACKUP_CRASH_DRILL=1, which fails instead.
  *
  * Run with: npx tsx apps/worker/test/backup.integration.ts
  */
 import EmbeddedPostgres from 'embedded-postgres';
 import { execFileSync } from 'node:child_process';
+import { runCrashDrill } from './backup-crash-drill.js';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -29,7 +32,6 @@ import {
   FakeSecretStore,
 } from '@restorepoint/aws';
 import { runBackupJob, type BackupWorkerDeps } from '../src/backup/run-backup-job.js';
-import { recoverStaleJobs } from '../src/backup/recovery.js';
 import { publishPendingOutboxEvents } from '../src/outbox/dispatcher.js';
 import { emitHealthSignals } from '../src/signals/health.js';
 import { createLogger } from '@restorepoint/observability';
@@ -122,7 +124,12 @@ async function main(): Promise<void> {
   await sourceDb.end();
 
   const dumpMajor = toolMajor(PG_DUMP_BIN);
-  const dumpToolAvailable = dumpMajor !== null && dumpMajor >= serverMajor;
+  const restoreMajor = toolMajor(PG_RESTORE_BIN);
+  const dumpToolAvailable =
+    dumpMajor !== null &&
+    restoreMajor !== null &&
+    dumpMajor >= serverMajor &&
+    restoreMajor >= dumpMajor;
 
   // Worker connects as restorepoint_worker, exercising the Phase 4 grants.
   const workerAuth = { user: 'restorepoint_worker', password: 'itest-fake-worker-password' };
@@ -326,9 +333,13 @@ async function main(): Promise<void> {
   await platformPrisma.backupJob.delete({ where: { id: jobIdUnpublished } });
 
   if (!dumpToolAvailable) {
-    skip(
-      'end-to-end dump suite',
-      `no pg_dump >= server major ${serverMajor} (PG_DUMP_BIN=${PG_DUMP_BIN} reports ${dumpMajor}); run with a matching pg_dump`,
+    const reportMissingTools =
+      process.env.REQUIRE_BACKUP_CRASH_DRILL === '1'
+        ? (name: string, reason: string) => check(name, false, reason)
+        : skip;
+    reportMissingTools(
+      'end-to-end dump suite (including worker crash drill)',
+      `need pg_dump >= server major ${serverMajor} and pg_restore >= pg_dump; found ${dumpMajor} and ${restoreMajor}`,
     );
   } else {
     // --- 2. Happy path: claim, pre-flight, dump, upload, commit --------------
@@ -405,44 +416,13 @@ async function main(): Promise<void> {
     });
     check('duplicate message not claimed', dupOutcome === 'not-claimed', dupOutcome);
 
-    // --- 4. Crash re-drive: stale heartbeat recovered, job re-runs -----------
-    const jobId2 = await enqueueBackup(`manual:${instanceId}:crash-redrive`);
-    // Simulate a worker that claimed the job and died mid-dump.
-    await platformPrisma.backupJob.update({
-      where: { id: jobId2 },
-      data: {
-        status: 'UPLOADING',
-        startedAt: new Date(),
-        heartbeatAt: new Date(Date.now() - 60_000),
-        attempt: 1,
-      },
-    });
-    const recovered = await recoverStaleJobs(prisma, 1_000, () => undefined);
-    check('stale job recovered', recovered === 1, String(recovered));
-    const recoveredJob = await platformPrisma.backupJob.findUnique({ where: { id: jobId2 } });
-    check(
-      'recovered job re-queued',
-      recoveredJob?.status === 'QUEUED',
-      String(recoveredJob?.status),
-    );
-    check('recovered job marked WORKER_LOST', recoveredJob?.failureCategory === 'WORKER_LOST');
-    const redriveOutcome = await runBackupJob(deps, {
-      receiptHandle: 'redrive',
-      payload: { backupJobId: jobId2 },
-      approximateReceiveCount: 2,
-    });
-    check('re-driven job completes', redriveOutcome === 'completed', redriveOutcome);
-    const redriven = await platformPrisma.backupJob.findUnique({
-      where: { id: jobId2 },
-      include: { artifact: true },
-    });
-    check('re-driven job has artifact', redriven?.artifact !== null);
-    check('re-driven job VERIFYING', redriven?.status === 'VERIFYING', String(redriven?.status));
-    check(
-      'attempt counter survived the crash',
-      redriven?.attempt === 2,
-      `attempt=${redriven?.attempt}`,
-    );
+    // --- 4. Actual process loss after pg_dump emits data --------------------
+    // Separate fake queue keeps this drill isolated from the other job claims.
+    try {
+      await runCrashDrill({ deps, enqueueBackup, platformPrisma, workerUrl });
+    } catch (error) {
+      check('worker crash recovery drill', false, String(error));
+    }
   }
 
   // --- 5. Unreachable source: retry with backoff, then exhausted ------------
