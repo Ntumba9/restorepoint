@@ -16,6 +16,7 @@ import {
   type QueueMessage,
   type SecretStore,
 } from '@restorepoint/aws';
+import { retentionHorizonMs } from '../retention/selection.js';
 import { classifyFailure, retryBackoffMs, type FailureCategory } from './failures.js';
 import { pgDumpMajorVersion, streamPgDump } from './pgdump.js';
 import type { BackupRequestedMessage } from '../aws.js';
@@ -267,9 +268,25 @@ export async function runBackupJob(
     // verification request land in one transaction, so a crash here can only
     // ever re-drive the whole job (idempotency key), never half-commit it.
     await deps.prisma.$transaction(async (tx) => {
+      // expires_at is the upper bound the restore API enforces: an artifact is
+      // never restorable past it. Retention can retire the artifact earlier than
+      // this bound, never later, so the two cannot contradict each other.
+      const policy = job.scheduleId
+        ? (
+            await tx.backupSchedule.findUnique({
+              where: { id: job.scheduleId },
+              select: {
+                retentionPolicy: {
+                  select: { keepDaily: true, keepWeekly: true, keepMonthly: true },
+                },
+              },
+            })
+          )?.retentionPolicy
+        : null;
       await tx.backupArtifact.create({
         data: {
           backupJobId: job.id,
+          expiresAt: policy ? new Date(Date.now() + retentionHorizonMs(policy)) : null,
           s3Bucket: upload.artifact.bucket,
           s3Key: upload.artifact.key,
           s3VersionId: upload.artifact.versionId || 'unversioned',

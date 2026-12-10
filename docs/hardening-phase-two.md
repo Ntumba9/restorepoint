@@ -350,9 +350,6 @@ README said so plainly: the data model was a placeholder.
 - A slot is skipped, not deferred, when the instance already has an active job.
   A long backup that overlaps the next scheduled slot means that slot does not
   run.
-- Retention policies are attached to schedules and nothing prunes by them yet.
-  The columns exist and the API manages them; the deletion engine is a later
-  phase, and README says so.
 - Schedules are not synced to EventBridge Scheduler. `event_bridge_schedule_arn`
   stays null, and the Terraform and LocalStack paths for it are untested.
 - The scheduler runs inside the backup worker role. If the backup fleet is
@@ -362,19 +359,102 @@ README said so plainly: the data model was a placeholder.
   `@daily` macros, no `L`/`W`/`#`. Anything else is refused at write time with a
   message that names the field.
 
+## 11. Retention prunes, and the record outlives the bytes
+
+**Found:** `retention_policies` was attached to schedules and read by nothing.
+An instance kept every artifact for as long as it was backed up, and the RPO
+figure counted a verified backup as a recovery point even when the artifact
+behind it no longer existed.
+
+**Changed:**
+
+- Migration `0008_artifact_expiry.sql` adds `backup_artifacts.expired_at` and
+  `expired_reason`, both nullable with no backfill, plus an index on
+  `expired_at`. Retirement is a column, not a row delete: the checksum, size,
+  bucket and key stay queryable, which is the question an auditor asks after the
+  bytes are gone.
+- `ArtifactStore.delete()` joins the store interface. The S3 driver passes the
+  object's `VersionId` when the bucket is versioned, because on a versioned
+  bucket a plain `DELETE` writes a delete marker and the bytes keep billing. The
+  fake driver records the keys it was asked to delete, so a test can prove the
+  delete happened without an object store.
+- `apps/worker/src/retention/selection.ts` holds the policy decision and only
+  the decision: keep the newest artifact from each of the last N days, weeks and
+  months the instance actually has, retire the rest. Buckets are counted from
+  the newest backwards, so "keep 7 daily" means seven days that have backups,
+  not the last seven days of the calendar. Two floors sit above the buckets: the
+  newest live artifact is never retired, and a policy that keeps nothing still
+  cannot empty an instance. The function never deletes and knows nothing about
+  restore jobs; the caller filters those first. Being pure, it is unit tested.
+- `apps/worker/src/retention/run-retention.ts` executes it. It reads live
+  artifacts only, groups them by instance, and takes that instance's newest
+  schedule's policy: no schedule, no pruning, because retention follows a policy
+  a person set. Any artifact a restore job still needs is skipped while that job
+  is `REQUESTED`, `APPROVED`, `PROVISIONING`, `VERIFYING_SOURCE`, `RESTORING` or
+  `VERIFYING_RESTORE`. The object is deleted first; then the row is marked
+  expired and an `ARTIFACT_EXPIRED` audit event records the checksum, size,
+  bucket, key and the rule that retired it, in one transaction. A delete the
+  store refuses is counted as `failed`, logged as `artifact_delete_failed`, and
+  the row stays live so the next tick retries it. Marking an object retired that
+  is still there and still billing is the failure this ordering prevents.
+- The backup job stamps `expires_at` at artifact creation from the schedule's
+  policy. That is the bound the restore API already refuses to exceed and the
+  date an operator can read; the pruner is what deletes.
+- `GET /v1/database-instances/:id` no longer counts an artifact whose bytes are
+  gone as a recovery point, and it reports `expiredBackups`. "Three verified
+  backups" and "three records of backups we deleted" now look different in the
+  response.
+- The pruner runs as a leader-elected loop in the backup worker under its own
+  advisory lock, `restorepoint:retention`, so a fleet runs one pruner and it does
+  not wait behind a long backup. `RETENTION_ENABLED` turns it off;
+  `RETENTION_POLL_INTERVAL_MS` defaults to one hour.
+
+**Proved by:**
+
+- `apps/worker/test/unit/retention-selection.unit.test.ts` (7 tests): the daily,
+  weekly and monthly windows, the newest-per-bucket rule, the horizon
+  calculation, a policy that keeps nothing, and the fact that an artifact inside
+  no window is kept.
+- `apps/worker/test/retention.integration.ts` (21 checks, real PostgreSQL with
+  the real migrations): the artifact outside the policy loses its bytes and
+  keeps its row, checksum and audit event; the backup job stays `VERIFIED`; a
+  second tick retires nothing; an artifact a restore job needs is left alone;
+  the newest artifact is untouched; an instance with no schedule is not pruned
+  at all; and a delete the store refuses is counted, logged, and leaves the
+  artifact live.
+- `npm run test:unit` at 75 tests, and the full integration chain with retention
+  added to it.
+
+**Still open, stated plainly:**
+
+- **The worker cannot delete rows.** Its database role has no `DELETE` on
+  `backup_artifacts`, on purpose: a bug in the pruner must not be able to
+  destroy the record of a backup. The cost is that expired rows accumulate
+  forever, and the archival job that would remove them does not exist.
+- Bytes freed are counted per tick and logged, but they are not a metric, there
+  is no retention dashboard, and nothing alarms when the pruner stops running.
+  All three belong to the observability work that follows this branch.
+- Retention runs only where a schedule exists. An instance whose schedules were
+  all deleted keeps every artifact. That is the safe direction, not a policy.
+- The pruner deletes one object per call. That is fine at the volumes this has
+  been tested at and has not been measured against a bucket holding millions of
+  objects.
+- On a versioned bucket the delete removes the current version; older versions
+  live until the bucket's lifecycle rule expires them. That rule is a Terraform
+  setting, and no test here asserts it.
+
 ## Not in this branch, and why
 
 | Item                                                     | Why not                                                                   |
 | -------------------------------------------------------- | ------------------------------------------------------------------------- |
 | Redis-backed rate limiting                               | new paid service                                                          |
-| Retention execution (pruning artifacts by policy)        | the policy is attached to a schedule; nothing deletes artifacts yet       |
 | Syncing schedules to EventBridge Scheduler               | needs an AWS account to prove it; the in-worker loop is the executed path |
 | Next.js dashboard, OpenAPI document, metrics and tracing | not started; listed in the phase one audit                                |
 | Per-instance CA storage                                  | schema change; one deployment-wide bundle for now                         |
 
 ## Verification run for this branch
 
-- `npm run test:unit`: 56 assertions, all pass, including the four new files.
+- `npm run test:unit`: 75 assertions, all pass, including the new files.
 - `npm run test:integration:migrations`: 17 checks, replaying 0001-0005, filling
   in users, tokens and an outbox row, then applying 0006 and asserting the
   backfill, the NOT NULL, the foreign key, the outbox columns, the app-role
@@ -382,7 +462,7 @@ README said so plainly: the data model was a placeholder.
 - `npm run test:integration`: migrations, rls, auth (with the new 429 checks,
   reuse detection, logout and session checks), schedules, instances, scheduler,
   backup (with the new outbox failure and lease checks), verification, restore,
-  restores-api. The dump-dependent sections of the backup, verification and
+  restores-api, retention. The dump-dependent sections of the backup, verification and
   restore suites skip locally because the workstation has PostgreSQL 14 client
   tools against a server major of 19; CI runs them with matching tools.
 - CI on the branch is the authoritative run; the link is in the pull request.

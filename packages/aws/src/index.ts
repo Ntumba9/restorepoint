@@ -47,6 +47,13 @@ export interface ArtifactStore {
 
   /** Moves an object to the quarantine prefix (failed verification). */
   quarantine(ref: ArtifactRef, reason: string): Promise<ArtifactRef>;
+
+  /**
+   * Deletes an object permanently, for retention. On a versioned bucket this
+   * deletes the given version, because deleting without one only adds a delete
+   * marker and leaves the bytes (and the bill) in place.
+   */
+  delete(ref: ArtifactRef): Promise<void>;
 }
 
 export interface JobQueue<TPayload> {

@@ -231,6 +231,8 @@ model BackupArtifact {
   storageClass String     @default("STANDARD")
   uploadedAt   DateTime
   expiresAt    DateTime?  // derived from retention policy at creation
+  expiredAt    DateTime?  // set by the retention pruner once the object is deleted
+  expiredReason String?   // the policy and window that retired it
   backupJob    BackupJob  @relation(fields: [backupJobId], references: [id], onDelete: Cascade)
   restoreJobs  RestoreJob[]
 
@@ -309,4 +311,4 @@ The API sets `app.organisation_id` per request transaction from the authenticate
 ## Retention and growth
 
 - `audit_events` and job tables grow unboundedly; Phase 10 adds partitioning or archival for `audit_events` older than the configured retention (default: 13 months, per typical compliance expectations — configurable).
-- Artifact rows outlive S3 objects: lifecycle expiry is reconciled by a scheduled job that marks artifacts `RETENTION_EXPIRED` rather than deleting metadata, preserving the audit trail.
+- Artifact rows outlive S3 objects: the retention pruner deletes the object, then sets `expired_at` and `expired_reason` and writes an `ARTIFACT_EXPIRED` audit event, rather than deleting metadata. The worker's database role has no `DELETE` on `backup_artifacts`, so expired rows are never removed by the pruner; removing them is an archival job that does not exist yet.
