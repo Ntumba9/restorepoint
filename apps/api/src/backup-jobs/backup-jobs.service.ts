@@ -9,6 +9,7 @@ import { Prisma, withOrganisationContext, writeAuditEvent } from '@restorepoint/
 import { isRestorable } from './restorable';
 import { SessionUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
+import { currentTraceparent } from '@restorepoint/observability';
 
 const ACTIVE_JOB_STATUSES = ['QUEUED', 'RUNNING', 'UPLOADING', 'VERIFYING'] as const;
 
@@ -65,6 +66,9 @@ export class BackupJobsService {
           organisationId: user.organisationId,
           eventType: 'BACKUP_REQUESTED',
           payload: { backupJobId: job.id },
+          // The trace of the request that asked for this backup. Null when the
+          // row is written outside a request, which is the honest answer.
+          traceparent: currentTraceparent(),
         },
       });
       await writeAuditEvent(tx, {

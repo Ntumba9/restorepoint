@@ -237,6 +237,8 @@ resource "aws_ecs_task_definition" "api" {
         { name = "API_PORT", value = "3001" },
         { name = "AWS_DRIVER", value = "aws" },
         { name = "LOG_FORMAT", value = "json" },
+        # Must match the namespace the monitoring module's alarms read.
+        { name = "METRICS_NAMESPACE", value = "RestorePoint/${var.environment}" },
       ]
       secrets = [
         { name = "DATABASE_URL", valueFrom = var.database_url_secret_arn },
@@ -280,6 +282,8 @@ resource "aws_ecs_task_definition" "worker" {
         { name = "NODE_ENV", value = var.environment == "prod" ? "production" : "development" },
         { name = "AWS_DRIVER", value = "aws" },
         { name = "LOG_FORMAT", value = "json" },
+        # Must match the namespace the monitoring module's alarms read.
+        { name = "METRICS_NAMESPACE", value = "RestorePoint/${var.environment}" },
       ]
       secrets = [
         { name = "DATABASE_URL", valueFrom = var.database_url_secret_arn },

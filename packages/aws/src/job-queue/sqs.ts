@@ -1,12 +1,14 @@
 import {
   ChangeMessageVisibilityCommand,
   DeleteMessageCommand,
+  GetQueueAttributesCommand,
+  type QueueAttributeName,
   MessageAttributeValue,
   ReceiveMessageCommand,
   SendMessageCommand,
   SQSClient,
 } from '@aws-sdk/client-sqs';
-import type { JobQueue, QueueMessage } from '../index.js';
+import type { JobQueue, QueueAttributes, QueueMessage } from '../index.js';
 import type { AwsClientConfig } from '../artifact-store/s3.js';
 
 /**
@@ -31,10 +33,13 @@ export class SqsJobQueue<TPayload> implements JobQueue<TPayload> {
     });
   }
 
-  async send(payload: TPayload, idempotencyKey: string): Promise<void> {
+  async send(payload: TPayload, idempotencyKey: string, traceparent?: string): Promise<void> {
     const attributes: Record<string, MessageAttributeValue> = {
       idempotency_key: { DataType: 'String', StringValue: idempotencyKey },
     };
+    if (traceparent) {
+      attributes.traceparent = { DataType: 'String', StringValue: traceparent };
+    }
     await this.client.send(
       new SendMessageCommand({
         QueueUrl: this.queueUrl,
@@ -54,13 +59,44 @@ export class SqsJobQueue<TPayload> implements JobQueue<TPayload> {
         MaxNumberOfMessages: Math.min(maxMessages, 10),
         WaitTimeSeconds: waitSeconds,
         MessageSystemAttributeNames: ['ApproximateReceiveCount'],
+        MessageAttributeNames: ['traceparent'],
       }),
     );
-    return (response.Messages ?? []).map((message) => ({
-      receiptHandle: message.ReceiptHandle ?? '',
-      payload: JSON.parse(message.Body ?? 'null') as TPayload,
-      approximateReceiveCount: Number(message.Attributes?.ApproximateReceiveCount ?? '1'),
-    }));
+    return (response.Messages ?? []).map((message) => {
+      const traceparent = message.MessageAttributes?.traceparent?.StringValue;
+      return {
+        receiptHandle: message.ReceiptHandle ?? '',
+        payload: JSON.parse(message.Body ?? 'null') as TPayload,
+        approximateReceiveCount: Number(message.Attributes?.ApproximateReceiveCount ?? '1'),
+        ...(traceparent ? { traceparent } : {}),
+      };
+    });
+  }
+
+  async getAttributes(): Promise<QueueAttributes> {
+    const response = await this.client.send(
+      new GetQueueAttributesCommand({
+        QueueUrl: this.queueUrl,
+        AttributeNames: [
+          'ApproximateNumberOfMessages',
+          'ApproximateNumberOfMessagesNotVisible',
+          'ApproximateAgeOfOldestMessage',
+        ] as QueueAttributeName[],
+      }),
+    );
+    const attributes: Record<string, string | undefined> = response.Attributes ?? {};
+    const number = (name: string): number | undefined => {
+      const value = attributes[name];
+      return value === undefined ? undefined : Number(value);
+    };
+    const visible = number('ApproximateNumberOfMessages');
+    const inFlight = number('ApproximateNumberOfMessagesNotVisible');
+    const age = number('ApproximateAgeOfOldestMessage');
+    return {
+      ...(visible === undefined ? {} : { visibleMessages: visible }),
+      ...(inFlight === undefined ? {} : { inFlightMessages: inFlight }),
+      ...(age === undefined ? {} : { oldestMessageAgeSeconds: age }),
+    };
   }
 
   async changeVisibility(receiptHandle: string, delayMs: number): Promise<void> {

@@ -48,6 +48,18 @@ variable "alarm_email" {
   default     = ""
 }
 
+variable "queue_age_alarm_seconds" {
+  description = "Age at which the oldest job in a queue is treated as stuck."
+  type        = number
+  default     = 1800
+}
+
+variable "recovery_point_alarm_seconds" {
+  description = "Age at which the newest verified recovery point is treated as too old."
+  type        = number
+  default     = 129600
+}
+
 variable "enable_alarms" {
   description = "Create alarms. Off only when an operator deliberately silences a sandbox."
   type        = bool
@@ -135,6 +147,82 @@ resource "aws_cloudwatch_metric_alarm" "dlq_depth" {
   namespace           = "AWS/SQS"
   metric_name         = "ApproximateNumberOfMessagesVisible"
   dimensions          = { QueueName = each.value }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  ok_actions          = [aws_sns_topic.alarms.arn]
+  tags                = var.tags
+}
+
+# The heartbeat, the queue age, the recovery-point age and the restore-target
+# breach count are emitted by the workers themselves as CloudWatch EMF lines, so
+# these alarms read the metrics those lines declare. The namespace is the one
+# the processes are configured with (METRICS_NAMESPACE), not a second one.
+resource "aws_cloudwatch_metric_alarm" "worker_heartbeat_missing" {
+  for_each            = var.enable_alarms ? toset(["backup", "verification", "restore"]) : toset([])
+  alarm_name          = "${local.name}-worker-${each.key}-heartbeat-missing"
+  alarm_description   = "The ${each.key} worker stopped emitting its heartbeat: it is down, wedged, or cannot reach the database."
+  namespace           = local.namespace
+  metric_name         = "WorkerHeartbeat"
+  dimensions          = { service = "worker", role = each.key }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "breaching"
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  ok_actions          = [aws_sns_topic.alarms.arn]
+  tags                = var.tags
+}
+
+resource "aws_cloudwatch_metric_alarm" "queue_oldest_message" {
+  for_each            = var.enable_alarms ? toset(["backup", "verification", "restore"]) : toset([])
+  alarm_name          = "${local.name}-${each.key}-queue-age"
+  alarm_description   = "The oldest ${each.key} job has waited longer than ${var.queue_age_alarm_seconds}s: work is stuck, not merely busy."
+  namespace           = local.namespace
+  metric_name         = "WorkerQueueOldestMessageAgeSeconds"
+  dimensions          = { service = "worker", role = each.key, queue = each.key }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 2
+  threshold           = var.queue_age_alarm_seconds
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  ok_actions          = [aws_sns_topic.alarms.arn]
+  tags                = var.tags
+}
+
+resource "aws_cloudwatch_metric_alarm" "recovery_point_age" {
+  count               = var.enable_alarms ? 1 : 0
+  alarm_name          = "${local.name}-recovery-point-age"
+  alarm_description   = "The oldest recovery point across all instances is older than ${var.recovery_point_alarm_seconds}s: backups are not producing restorable artifacts."
+  namespace           = local.namespace
+  metric_name         = "RecoveryPointMaxAgeSeconds"
+  dimensions          = { service = "worker", role = "backup" }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = var.recovery_point_alarm_seconds
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  ok_actions          = [aws_sns_topic.alarms.arn]
+  tags                = var.tags
+}
+
+resource "aws_cloudwatch_metric_alarm" "restore_rto_breach" {
+  count               = var.enable_alarms ? 1 : 0
+  alarm_name          = "${var.environment}-restore-rto-breach"
+  alarm_description   = "A restore in the last 30 days took longer than the target recorded on the job."
+  namespace           = local.namespace
+  metric_name         = "RestoreRtoBreachCount"
+  dimensions          = { service = "worker", role = "backup" }
   statistic           = "Maximum"
   period              = 300
   evaluation_periods  = 1

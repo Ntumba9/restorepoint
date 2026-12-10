@@ -56,18 +56,39 @@ export interface ArtifactStore {
   delete(ref: ArtifactRef): Promise<void>;
 }
 
+/**
+ * What a queue says about itself. The worker emits these as metrics, because
+ * the two questions that matter in an incident are how much work is waiting and
+ * how long the oldest piece of it has been waiting, and neither is answerable
+ * from inside the process.
+ */
+export interface QueueAttributes {
+  visibleMessages?: number;
+  inFlightMessages?: number;
+  oldestMessageAgeSeconds?: number;
+}
+
 export interface JobQueue<TPayload> {
-  send(payload: TPayload, idempotencyKey: string): Promise<void>;
+  /**
+   * traceparent is the W3C trace context of the request that caused this work.
+   * It travels as a message attribute, so the consumer logs its lines under the
+   * same trace as the API request that queued them.
+   */
+  send(payload: TPayload, idempotencyKey: string, traceparent?: string): Promise<void>;
   receive(maxMessages: number, waitSeconds: number): Promise<QueueMessage<TPayload>[]>;
   delete(receiptHandle: string): Promise<void>;
   /** Puts an in-flight message back to invisible for delayMs (retry backoff). */
   changeVisibility?(receiptHandle: string, delayMs: number): Promise<void>;
+  /** Queue depth and age, where the queue can report them. */
+  getAttributes?(): Promise<QueueAttributes>;
 }
 
 export interface QueueMessage<TPayload> {
   receiptHandle: string;
   payload: TPayload;
   approximateReceiveCount: number;
+  /** Trace context the producer attached, when it had one. */
+  traceparent?: string;
 }
 
 export interface SecretStore {

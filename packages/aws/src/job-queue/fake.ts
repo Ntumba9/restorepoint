@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import type { JobQueue, QueueMessage } from '../index.js';
+import type { JobQueue, QueueAttributes, QueueMessage } from '../index.js';
 
 interface FakeMessage<TPayload> {
   receiptHandle: string;
   payload: TPayload;
   idempotencyKey: string;
+  traceparent?: string;
   receiveCount: number;
+  createdAt: number;
   visibleAt: number;
   deleted: boolean;
 }
@@ -21,14 +23,16 @@ export class FakeJobQueue<TPayload> implements JobQueue<TPayload> {
 
   constructor(private readonly visibilityTimeoutMs = 30_000) {}
 
-  async send(payload: TPayload, idempotencyKey: string): Promise<void> {
+  async send(payload: TPayload, idempotencyKey: string, traceparent?: string): Promise<void> {
     const inFlight = this.messages.some((m) => !m.deleted && m.idempotencyKey === idempotencyKey);
     if (inFlight) return;
     this.messages.push({
       receiptHandle: randomUUID(),
       payload,
       idempotencyKey,
+      ...(traceparent ? { traceparent } : {}),
       receiveCount: 0,
+      createdAt: Date.now(),
       visibleAt: Date.now(),
       deleted: false,
     });
@@ -47,12 +51,30 @@ export class FakeJobQueue<TPayload> implements JobQueue<TPayload> {
       receiptHandle: m.receiptHandle,
       payload: m.payload,
       approximateReceiveCount: m.receiveCount,
+      ...(m.traceparent ? { traceparent: m.traceparent } : {}),
     }));
   }
 
   async delete(receiptHandle: string): Promise<void> {
     const message = this.messages.find((m) => m.receiptHandle === receiptHandle && !m.deleted);
     if (message) message.deleted = true;
+  }
+
+  async getAttributes(): Promise<QueueAttributes> {
+    const now = Date.now();
+    const live = this.messages.filter((message) => !message.deleted);
+    const visible = live.filter((message) => message.visibleAt <= now);
+    const oldest = live.reduce<number | undefined>(
+      (min, message) => (min === undefined || message.createdAt < min ? message.createdAt : min),
+      undefined,
+    );
+    return {
+      visibleMessages: visible.length,
+      inFlightMessages: live.length - visible.length,
+      ...(oldest === undefined
+        ? {}
+        : { oldestMessageAgeSeconds: Math.floor((now - oldest) / 1000) }),
+    };
   }
 
   async changeVisibility(receiptHandle: string, delayMs: number): Promise<void> {

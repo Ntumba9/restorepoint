@@ -31,6 +31,8 @@ import {
 import { runBackupJob, type BackupWorkerDeps } from '../src/backup/run-backup-job.js';
 import { recoverStaleJobs } from '../src/backup/recovery.js';
 import { publishPendingOutboxEvents } from '../src/outbox/dispatcher.js';
+import { emitHealthSignals } from '../src/signals/health.js';
+import { createLogger } from '@restorepoint/observability';
 import type { BackupRequestedMessage, VerificationRequestedMessage } from '../src/aws.js';
 
 const ROOT = join(__dirname, '..', '..', '..');
@@ -187,7 +189,7 @@ async function main(): Promise<void> {
     },
   });
 
-  const enqueueBackup = async (key: string): Promise<string> => {
+  const enqueueBackup = async (key: string, traceparent?: string): Promise<string> => {
     const jobId = randomUUID();
     await platformPrisma.$transaction(async (tx) => {
       await tx.backupJob.create({
@@ -204,6 +206,7 @@ async function main(): Promise<void> {
           organisationId: orgId,
           eventType: 'BACKUP_REQUESTED',
           payload: { backupJobId: jobId },
+          traceparent: traceparent ?? null,
         },
       });
     });
@@ -269,6 +272,7 @@ async function main(): Promise<void> {
   }
   backupQueue.makeAllVisible();
   await platformPrisma.outboxEvent.delete({ where: { id: leasedRow.id } });
+
   await platformPrisma.backupJob.delete({ where: { id: jobIdLeased } });
 
   // --- 1b. A queue failure must never mark a row published ------------------
@@ -581,6 +585,65 @@ async function main(): Promise<void> {
     missingJob?.failureCategory === 'DUMP_ERROR',
     String(missingJob?.failureCategory),
   );
+
+  // --- 1b. The trace of the request travels with the message ----------------
+  // The API records the traceparent of the request that asked for a backup on
+  // the outbox row; the dispatcher has to carry it to the queue message, or the
+  // worker cannot log its lines under the same trace as the request.
+  const traceparent = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+  const tracedJobId = await enqueueBackup(`manual:${instanceId}:traced`, traceparent);
+  await publishPendingOutboxEvents({
+    prisma,
+    backupQueue,
+    verificationQueue,
+    log: () => undefined,
+  });
+  const tracedMessages = await backupQueue.receive(10, 0);
+  const tracedMessage = tracedMessages.find(
+    (message) => (message.payload as { backupJobId?: string }).backupJobId === tracedJobId,
+  );
+  check(
+    'the queue message carries the trace of the request',
+    tracedMessage?.traceparent === traceparent,
+    String(tracedMessage?.traceparent),
+  );
+  const tracedRow = await platformPrisma.outboxEvent.findFirst({
+    where: { payload: { path: ['backupJobId'], equals: tracedJobId } },
+  });
+  check('the outbox row carries the same trace', tracedRow?.traceparent === traceparent);
+  for (const message of tracedMessages) {
+    await backupQueue.delete(message.receiptHandle);
+  }
+  await platformPrisma.outboxEvent.deleteMany({
+    where: { payload: { path: ['backupJobId'], equals: tracedJobId } },
+  });
+  await platformPrisma.backupJob.delete({ where: { id: tracedJobId } });
+
+  // --- The recovery-point signal counts only artifacts that still exist -----
+  // The suite has one verified artifact at this point, so the newest recovery
+  // point is minutes old. The check that matters is the shape: a number, from
+  // the database, with the expired artifacts excluded by the query.
+  const healthLines: string[] = [];
+  const healthLog = createLogger({
+    service: 'worker',
+    level: 'debug',
+    sink: (line) => healthLines.push(line),
+  });
+  await emitHealthSignals({ prisma, log: healthLog });
+  const recoveryMetric = healthLines
+    .map((line) => JSON.parse(line))
+    .find((line) => line.event === 'metric' && line.RecoveryPointMaxAgeSeconds !== undefined);
+  check('recovery-point age is reported', recoveryMetric !== undefined);
+  check(
+    'recovery-point age is a real number of seconds',
+    typeof recoveryMetric?.RecoveryPointMaxAgeSeconds === 'number' &&
+      recoveryMetric.RecoveryPointMaxAgeSeconds >= 0,
+    String(recoveryMetric?.RecoveryPointMaxAgeSeconds),
+  );
+  const rtoMetric = healthLines
+    .map((line) => JSON.parse(line))
+    .find((line) => line.event === 'metric' && line.RestoreRtoBreachCount !== undefined);
+  check('restore-target breaches are reported', rtoMetric?.RestoreRtoBreachCount === 0);
 
   console.log(
     failures === 0
