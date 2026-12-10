@@ -72,9 +72,17 @@ waiting to be reaped. Locally the state after the kill was `defunct`: the dump h
 exited on its own, and only the container's init had not reaped it. The drill fails
 if the state is still `running`.
 
+Every state except a zombie counts as running, so a dump that is sleeping,
+blocked in uninterruptible sleep or stopped still fails the drill: those are live
+processes that can hold a database connection or write into a pipe. The drills
+also record the dump's process start time when the worker reports its pid and
+compare it after the kill, so a pid the system has since reused reads as missing
+rather than as a running orphan.
+
 The drills do not measure CPU or connection usage of a still-running orphan,
 because none was observed; a state of `running` at the assertion would fail the
-drill rather than be tolerated.
+drill rather than be tolerated. What the drill establishes is an observed exit,
+not a guarantee that no orphan can exist under other timing.
 
 ## Evidence
 
