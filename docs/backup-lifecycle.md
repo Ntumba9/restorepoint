@@ -96,4 +96,4 @@ Backoff formula: `min(base * 2^(attempt-1), 15m) + random(0, 30s)`.
 
 ## Worker loss drill
 
-See [the local backup worker loss drill](backup-worker-recovery-drill.md) for the reproduction command, observed retry and audit sequence, and limits.
+See [the local backup worker loss drill](backup-worker-recovery-drill.md) for the reproduction command, observed retry and audit sequence, and limits, and [failure drills](failure-drills.md) for the post-upload crash windows, the stale-job scanner and the failure injection points.
