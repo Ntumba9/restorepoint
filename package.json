@@ -40,13 +40,13 @@
     "test:integration:dashboard": "npm run build && npm run build:web && tsx apps/web/test/dashboard.integration.ts"
   },
   "devDependencies": {
-    "@types/node": "^20.14.0",
+    "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
     "embedded-postgres": "^19.0.0-beta.20",
-    "eslint": "^9.9.0",
+    "eslint": "^10.16.0",
     "pg": "^8.23.1",
     "prettier": "^3.3.3",
-    "typescript": "^5.5.4",
+    "typescript": "^7.0.2",
     "typescript-eslint": "^8.0.0"
   },
   "engines": {
