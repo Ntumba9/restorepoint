@@ -290,6 +290,10 @@ export async function runBackupJob(
     deps.log('backup_completed', { jobId, sizeBytes: upload.sizeBytes, sha256: upload.sha256 });
     return 'completed';
   } catch (error) {
+    // Stop the heartbeat before the message is handed back: a tick landing
+    // after the retry backoff would push the visibility timeout out to the
+    // heartbeat extension and delay the retry far past its schedule.
+    stopHeartbeat();
     const failure = classifyFailure(error);
     const job = await deps.prisma.backupJob.findUnique({ where: { id: jobId } });
     const attempt = job?.attempt ?? 1;

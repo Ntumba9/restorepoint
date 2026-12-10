@@ -327,6 +327,10 @@ export async function runRestore(
     });
     return 'ready';
   } catch (error) {
+    // Stop the heartbeat before the message is handed back: a tick landing
+    // after the retry backoff would push the visibility timeout out to the
+    // heartbeat extension and delay the retry far past its schedule.
+    stopHeartbeat();
     const failure = classifyRestoreFailure(error);
     const job = await deps.prisma.restoreJob.findUnique({ where: { id: jobId } });
     const attempt = job?.attempt ?? 1;
