@@ -93,3 +93,7 @@ Backoff formula: `min(base * 2^(attempt-1), 15m) + random(0, 30s)`.
 | Corrupted artifact (bytes flipped in S3 via dev bucket) | 6               | Checksum recomputation mismatch   | `CHECKSUM_MISMATCH`, quarantine, alert, fresh backup |
 | Expired/missing object (deleted out of band)            | 6               | S3 read error during verification | `ARTIFACT_MISSING`, alert — never silently pass      |
 | Duplicate schedule fire                                 | 1               | Idempotency key conflict          | Single job, second event dropped and logged          |
+
+## Worker loss drill
+
+See [the local backup worker loss drill](backup-worker-recovery-drill.md) for the reproduction command, observed retry and audit sequence, and limits.
