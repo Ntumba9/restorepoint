@@ -18,6 +18,7 @@ WORKDIR /app
 ENV npm_config_update_notifier=false
 # argon2 is a native module, and Prisma needs openssl at generate time.
 RUN apt-get update \
+ && apt-get -y upgrade \
  && apt-get install -y --no-install-recommends python3 make g++ openssl ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
@@ -42,6 +43,7 @@ FROM node:20-bookworm-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 RUN apt-get update \
+ && apt-get -y upgrade \
  && apt-get install -y --no-install-recommends openssl ca-certificates libstdc++6 \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 10001 restorepoint \

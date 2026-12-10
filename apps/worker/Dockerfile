@@ -20,6 +20,7 @@ FROM node:20-bookworm-slim AS build
 WORKDIR /app
 ENV npm_config_update_notifier=false
 RUN apt-get update \
+ && apt-get -y upgrade \
  && apt-get install -y --no-install-recommends python3 make g++ openssl ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
@@ -42,6 +43,7 @@ FROM node:20-bookworm-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 RUN apt-get update \
+ && apt-get -y upgrade \
  && apt-get install -y --no-install-recommends \
       postgresql-client openssl ca-certificates libstdc++6 \
  && rm -rf /var/lib/apt/lists/* \
