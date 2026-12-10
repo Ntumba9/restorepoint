@@ -16,8 +16,8 @@ import { test } from 'node:test';
 import { buildTargetSsl, loadTargetCa, pgSslEnv } from '../src/target-tls';
 
 const FIXTURES = join(__dirname, 'fixtures');
-const CERT = readFileSync(join(FIXTURES, 'self-signed.crt'), 'utf8');
-const KEY = readFileSync(join(FIXTURES, 'self-signed.key'), 'utf8');
+const CERT = readFileSync(join(FIXTURES, 'self-signed-cert.txt'), 'utf8');
+const KEY = readFileSync(join(FIXTURES, 'self-signed-key.txt'), 'utf8');
 
 test('disable means no TLS at all', () => {
   assert.equal(buildTargetSsl('disable'), false);
@@ -46,13 +46,13 @@ test('loadTargetCa returns undefined when unset and throws on a non-PEM file', (
   assert.equal(loadTargetCa(undefined), undefined);
   assert.equal(loadTargetCa(''), undefined);
   assert.throws(
-    () => loadTargetCa(join(FIXTURES, 'self-signed.key')),
+    () => loadTargetCa(join(FIXTURES, 'self-signed-key.txt')),
     /does not contain a PEM certificate/,
   );
 });
 
 test('loadTargetCa reads a PEM bundle and caches it per path', () => {
-  const pem = loadTargetCa(join(FIXTURES, 'self-signed.crt'));
+  const pem = loadTargetCa(join(FIXTURES, 'self-signed-cert.txt'));
   assert.equal(pem, CERT);
 });
 

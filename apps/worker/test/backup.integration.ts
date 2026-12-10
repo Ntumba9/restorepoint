@@ -283,6 +283,9 @@ async function main(): Promise<void> {
   for (const message of await backupQueue.receive(5, 0)) {
     if (message.payload.backupJobId !== jobId1) await backupQueue.delete(message.receiptHandle);
   }
+  // Receiving the first job's message made it invisible; put it back so the
+  // next section can claim it as usual.
+  backupQueue.makeAllVisible();
   if (unpublishedRow !== null) {
     await platformPrisma.outboxEvent.delete({ where: { id: unpublishedRow.id } });
   }
