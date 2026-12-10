@@ -2,6 +2,15 @@ import { PrismaClient, Prisma } from '@prisma/client';
 
 export * from '@prisma/client';
 export { Prisma };
+export { buildTargetSsl, loadTargetCa, pgSslEnv } from './target-tls';
+export type { TargetSslMode, TargetSslOptions } from './target-tls';
+export {
+  assertTargetHostAllowed,
+  checkAddress,
+  resolveTargetHost,
+  TargetHostRejected,
+} from './target-host';
+export type { HostPolicyOptions, ResolvedTargetHost } from './target-host';
 
 /**
  * Single PrismaClient per process. Application code never constructs its own.

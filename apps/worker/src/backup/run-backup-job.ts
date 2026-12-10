@@ -1,7 +1,12 @@
 import { setInterval as setIntervalTimer, clearInterval as clearIntervalTimer } from 'node:timers';
 import { Client } from 'pg';
 import type { PrismaClient, Prisma } from '@restorepoint/database';
-import { writeAuditEvent } from '@restorepoint/database';
+import {
+  buildTargetSsl,
+  loadTargetCa,
+  resolveTargetHost,
+  writeAuditEvent,
+} from '@restorepoint/database';
 import type { Env } from '@restorepoint/config';
 import {
   buildArtifactKey,
@@ -28,6 +33,9 @@ export interface BackupWorkerDeps {
 export interface PreflightResult {
   engineVersion: string;
   sizeEstimateBytes: number;
+  /** Address the pre-flight connected to. The dump reuses it so both stages
+   * reach the same host even if DNS changes in between. */
+  address: string;
 }
 
 export type RunOutcome =
@@ -50,14 +58,17 @@ export async function preflight(
     credentialSecretRef: string;
   },
 ): Promise<PreflightResult> {
+  const pinned = await resolveTargetHost(instance.host, {
+    allowPrivate: deps.env.ALLOW_PRIVATE_DATABASE_HOSTS,
+  });
   const password = await deps.secretStore.getDatabaseCredentials(instance.credentialSecretRef);
   const client = new Client({
-    host: instance.host,
+    host: pinned.address,
     port: instance.port,
     user: instance.username,
     password,
     database: instance.databaseName,
-    ssl: instance.sslMode === 'disable' ? false : { rejectUnauthorized: false },
+    ssl: buildTargetSsl(instance.sslMode, loadTargetCa(deps.env.TARGET_CA_PEM_PATH), instance.host),
     connectionTimeoutMillis: 10_000,
   });
   try {
@@ -79,17 +90,34 @@ export async function preflight(
       error.name = 'PgDumpVersionMismatch';
       throw error;
     }
-    return { engineVersion, sizeEstimateBytes: Number(size.rows[0]?.size ?? 0) };
+    return {
+      engineVersion,
+      sizeEstimateBytes: Number(size.rows[0]?.size ?? 0),
+      address: pinned.address,
+    };
   } finally {
     await client.end().catch(() => undefined);
   }
 }
 
-function startHeartbeat(deps: BackupWorkerDeps, jobId: string): () => void {
+function startHeartbeat(
+  deps: BackupWorkerDeps,
+  jobId: string,
+  message: QueueMessage<BackupRequestedMessage>,
+): () => void {
+  // Each tick pushes the message's visibility timeout out again. Without this
+  // a dump that runs longer than the queue's visibility timeout is redelivered
+  // and a second worker starts the same job while the first is still writing.
+  const extendMs = Math.max(60_000, deps.env.BACKUP_HEARTBEAT_INTERVAL_MS * 3);
   const timer = setIntervalTimer(() => {
     deps.prisma.backupJob
       .update({ where: { id: jobId }, data: { heartbeatAt: new Date() } })
       .catch((error: unknown) => deps.log('heartbeat_failed', { jobId, error: String(error) }));
+    deps.backupQueue
+      .changeVisibility?.(message.receiptHandle, extendMs)
+      .catch((error: unknown) =>
+        deps.log('visibility_extend_failed', { jobId, error: String(error) }),
+      );
   }, deps.env.BACKUP_HEARTBEAT_INTERVAL_MS);
   timer.unref?.();
   return () => clearIntervalTimer(timer);
@@ -169,7 +197,19 @@ export async function runBackupJob(
     return 'not-claimed';
   }
 
-  const stopHeartbeat = startHeartbeat(deps, jobId);
+  const stopHeartbeat = startHeartbeat(deps, jobId, message);
+  // Hard deadline for the dump and its upload. Without one a wedged pg_dump
+  // holds the worker until the queue redelivers the job, and the artifact
+  // upload is left half-written.
+  const dumpAbort = new AbortController();
+  const dumpDeadline = setTimeout(() => {
+    deps.log('dump_deadline_reached', {
+      jobId,
+      minutes: deps.env.BACKUP_JOB_TIMEOUT_MINUTES,
+    });
+    dumpAbort.abort();
+  }, deps.env.BACKUP_JOB_TIMEOUT_MINUTES * 60_000);
+  dumpDeadline.unref?.();
   try {
     const job = await deps.prisma.backupJob.findUniqueOrThrow({
       where: { id: jobId },
@@ -200,15 +240,28 @@ export async function runBackupJob(
       organisationId: job.organisationId,
       kmsKeyArn: deps.env.AWS_DRIVER === 'aws' ? kmsKeyArn : undefined,
       encryptionContext: { organisation_id: job.organisationId },
-      body: streamPgDump(deps.env.PG_DUMP_BIN, {
-        host: instance.host,
-        port: instance.port,
-        username: instance.username,
-        password: await deps.secretStore.getDatabaseCredentials(instance.credentialSecretRef),
-        databaseName: instance.databaseName,
-        sslMode: instance.sslMode,
-      }),
+      body: streamPgDump(
+        deps.env.PG_DUMP_BIN,
+        {
+          host: instance.host,
+          port: instance.port,
+          username: instance.username,
+          password: await deps.secretStore.getDatabaseCredentials(instance.credentialSecretRef),
+          databaseName: instance.databaseName,
+          sslMode: instance.sslMode,
+          caPath: deps.env.TARGET_CA_PEM_PATH,
+          address: pre.address,
+        },
+        { signal: dumpAbort.signal },
+      ),
     });
+    clearTimeout(dumpDeadline);
+
+    // Stop the heartbeat before the handoff. The commit below clears the lease
+    // so verification can claim the job; a tick landing after that clear would
+    // leave the job VERIFYING with a fresh heartbeat and verification would
+    // refuse to claim it until the lease went stale.
+    stopHeartbeat();
 
     // Artifact commit: artifact row, job status, audit row and the
     // verification request land in one transaction, so a crash here can only
@@ -268,6 +321,11 @@ export async function runBackupJob(
     deps.log('backup_completed', { jobId, sizeBytes: upload.sizeBytes, sha256: upload.sha256 });
     return 'completed';
   } catch (error) {
+    clearTimeout(dumpDeadline);
+    // Stop the heartbeat before the message is handed back: a tick landing
+    // after the retry backoff would push the visibility timeout out to the
+    // heartbeat extension and delay the retry far past its schedule.
+    stopHeartbeat();
     const failure = classifyFailure(error);
     const job = await deps.prisma.backupJob.findUnique({ where: { id: jobId } });
     const attempt = job?.attempt ?? 1;

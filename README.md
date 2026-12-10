@@ -17,7 +17,7 @@ RestorePoint is built around the position that **a successful upload is not a su
 
 ## Core capabilities (specified)
 
-- Register PostgreSQL database instances and configure automated backup schedules.
+- Register PostgreSQL database instances and run backups on demand or on a schedule (cron with an explicit time zone, executed by a leader-elected loop inside the backup worker; retention policies are attached to schedules but nothing prunes artifacts by them yet).
 - Execute logical backups (`pg_dump` custom format) asynchronously via a job queue.
 - Store encrypted backup artifacts in Amazon S3 (SSE-KMS), with versioning and lifecycle policies.
 - Verify every backup: SHA-256 checksum recomputation and archive structure validation, recorded as verification reports.
@@ -140,13 +140,17 @@ API surface so far:
 
 - `POST /v1/auth/register` - creates an organisation and its OWNER user, returns access + refresh tokens
 - `POST /v1/auth/login` - email + password (argon2id), returns tokens
-- `POST /v1/auth/refresh` - rotates the refresh token, returns a new pair
+- `POST /v1/auth/refresh` - rotates the refresh token, returns a new pair; presenting an already-rotated or revoked token revokes the whole session family
+- `POST /v1/auth/logout` - revokes the session behind the refresh token, idempotent, 204. Access tokens carry the session id and are refused once the session is revoked
 - `GET /v1/organisations/current` and `/current/members` - bearer token + `x-organisation-id` header, membership-checked per request
 - `POST /v1/database-instances` - register a database; credentials go to the secret store, a live connection check runs, only the secret reference is stored
 - `GET /v1/database-instances` and `/:id` plus `POST /:id/check` - list, read and re-check connectivity
 - `POST /v1/database-instances/:id/backups` - request a backup; honours the `Idempotency-Key` header; one active job per instance
 - `GET /v1/backup-jobs` and `/v1/backup-jobs/:id` - job status, failure category and, once committed, artifact checksum and size
 - `GET /v1/organisations/current/storage` - artifact count, total bytes and per-instance breakdown from the artifact ledger
+- `POST /v1/database-instances/:id/schedules` and `GET` the same path - create and list backup schedules; the body carries a five-field cron expression and an IANA `timezone`, and the response carries the `nextRunAt` the scheduler will act on
+- `GET`, `PATCH` and `DELETE /v1/schedules/:id` - read, retime or disable (`enabled: false`) and delete a schedule; a schedule with backup jobs is disabled rather than deleted
+- `POST` and `GET /v1/retention-policies` - retention policies a schedule attaches to (nothing prunes by them yet)
 - `GET /v1/database-instances/:id/rpo` - last verified backup, its age, verified vs unverified counts; only VERIFIED backups move the recovery point
 - `POST /v1/restores` - request a restore of a VERIFIED artifact; honours `Idempotency-Key`
 - `POST /v1/restores/:id/approve` and `/reject` - four-eyes approval (an OWNER may self-approve as recorded break-glass); approval enqueues the job through the outbox
@@ -162,7 +166,7 @@ npm run test:integration
 
 The unit tests (`npm run test:unit`, `node --test` through `tsx`) cover the environment contract, the backup failure and retry-backoff policy and the `pg_restore --list` parser: 23 checks, no database and no AWS access needed.
 
-Seven integration suites run against an embedded PostgreSQL (a real Postgres binary with the actual migrations applied, no mocks): RLS isolation and audit append-only (8 checks), the auth/RBAC flow against a live API (16 checks), instance registration and backup intent against a live API with a real second Postgres as the source (25 checks), the backup engine end to end with a real `pg_dump`, crash re-drive and failure-path coverage (31 checks), the verification engine with deliberate corruption, quarantine and verified-only restorability (25 checks), the restore engine's full drill (backup, verify, restore into an isolated target, verify, READY with RTO) plus corrupt, deleted, unverified and unusable artifacts and a re-driven crash (36 checks), and the restore approval flow against a live API: four-eyes, break-glass, rejection, RBAC and cross-organisation isolation (28 checks). The dump and restore suites need `pg_dump` and `pg_restore` matching the embedded server major version (`PG_DUMP_BIN`, `PG_RESTORE_BIN`); without them the dump checks skip loudly instead of pretending. The static gates are `npm run typecheck`, `npm run lint` and `npm run format:check`.
+Ten integration suites run against an embedded PostgreSQL (a real Postgres binary with the actual migrations applied, no mocks): migration 0006 replayed against a populated database, to prove the session backfill and the new constraints rather than just that the SQL parses; RLS isolation and audit append-only; the auth/RBAC flow against a live API, including rate limiting, refresh-token reuse detection, session revocation and logout; the schedule API (cron and zone validation, next-run computation, disable and delete, RBAC, cross-organisation isolation); the scheduler itself (one job per due slot, catch-up after downtime, the active-job rule, duplicate-slot rejection, a corrupt expression disabling itself, the zone the next run lands on, and leader election); instance registration and backup intent against a live API with a real second Postgres as the source; the backup engine end to end with a real `pg_dump`, crash re-drive, the outbox lease and failure-path coverage; the verification engine with deliberate corruption, quarantine and verified-only restorability; the restore engine's full drill (backup, verify, restore into an isolated target, verify, READY with RTO) plus corrupt, deleted, unverified and unusable artifacts and a re-driven crash; and the restore approval flow against a live API: four-eyes, break-glass, rejection, RBAC and cross-organisation isolation. The dump and restore suites need `pg_dump` and `pg_restore` matching the embedded server major version (`PG_DUMP_BIN`, `PG_RESTORE_BIN`); without them the dump checks skip loudly instead of pretending. The static gates are `npm run typecheck`, `npm run lint` and `npm run format:check`.
 
 ## Continuous integration
 

@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { loadEnv } from '@restorepoint/config';
+import { AuthRateLimitGuard, RateLimiter } from '../common/rate-limit.guard';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
@@ -17,7 +18,20 @@ const env = loadEnv(process.env);
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtAuthGuard, RolesGuard],
+  providers: [
+    AuthService,
+    JwtAuthGuard,
+    RolesGuard,
+    {
+      provide: RateLimiter,
+      useFactory: () =>
+        new RateLimiter({
+          max: env.AUTH_RATE_LIMIT_MAX,
+          windowMs: env.AUTH_RATE_LIMIT_WINDOW_MS,
+        }),
+    },
+    AuthRateLimitGuard,
+  ],
   exports: [JwtAuthGuard, RolesGuard],
 })
 export class AuthModule {}

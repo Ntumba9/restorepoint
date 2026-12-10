@@ -41,8 +41,16 @@ export function classifyFailure(error: unknown): ClassifiedFailure {
   if (code === '3D000' || code === '28000') {
     return { category: 'DUMP_ERROR', retryable: false, detail: message };
   }
+  // A host that policy refuses will never become reachable by retrying.
+  if (name === 'TargetHostRejected') {
+    return { category: 'SOURCE_UNREACHABLE', retryable: false, detail: message };
+  }
   if (name === 'PgDumpVersionMismatch') {
     return { category: 'PG_DUMP_VERSION_MISMATCH', retryable: false, detail: message };
+  }
+  // A dump stopped at its deadline will not finish any faster on a retry.
+  if (name === 'PgDumpAborted') {
+    return { category: 'DUMP_ERROR', retryable: false, detail: message };
   }
   if (name === 'PgDumpFailed') {
     return { category: 'DUMP_ERROR', retryable: false, detail: message };

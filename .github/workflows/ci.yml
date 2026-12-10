@@ -17,6 +17,13 @@ concurrency:
 jobs:
   secrets:
     runs-on: ubuntu-latest
+    # gitleaks-action needs the token to read the pull request's commit range;
+    # without it the step stops at "GITHUB_TOKEN is now required to scan pull
+    # requests" before it scans anything. The permissions are the two it asks
+    # for and nothing else.
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,6 +32,7 @@ jobs:
         uses: gitleaks/gitleaks-action@v2
         env:
           GITLEAKS_ENABLE_COMMENTS: false
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: credential-pattern grep
         # Defence in depth alongside gitleaks: fail on credential-shaped
         # literals. Test fakes are named itest-fake-* and excluded.
@@ -70,7 +78,7 @@ jobs:
       - run: npm run build:packages
       - run: npm run test:unit
 
-  # The seven integration suites against a real PostgreSQL: an embedded server
+  # The ten integration suites against a real PostgreSQL: an embedded server
   # started by the suite itself, the real migration SQL, and real pg_dump /
   # pg_restore binaries. The client major version must match the server major
   # (19), or the suites skip the dump-and-restore checks instead of pretending

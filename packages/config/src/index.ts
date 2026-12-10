@@ -35,6 +35,10 @@ const envSchema = z.object({
   DB_CREDENTIALS_SECRET_PREFIX: z.string().default('restorepoint/db-credentials/'),
 
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
+  // Authentication rate limit: attempts per client (and per account) inside
+  // the window. In-memory per API task, so the aggregate is max x task count.
+  AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
+  AUTH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
 
   WORKER_ROLE: z.enum(['backup', 'verification', 'restore']).optional(),
 
@@ -47,6 +51,27 @@ const envSchema = z.object({
   // pg_restore binary used by the verification worker for `--list` structure
   // checks. Must match the source server's major version, like pg_dump.
   PG_RESTORE_BIN: z.string().default('pg_restore'),
+  // Optional PEM bundle used to verify customer database certificates when an
+  // instance is registered with sslMode=verify-full. Unset means the system
+  // trust store is used; a path that cannot be read fails the process at the
+  // point of use rather than silently downgrading verification.
+  TARGET_CA_PEM_PATH: z.string().optional(),
+  // Registered database hosts may not resolve to loopback, link-local, cloud
+  // metadata or (by default) private addresses. Set to true only in a
+  // deployment that peers into a customer network on purpose.
+  ALLOW_PRIVATE_DATABASE_HOSTS: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((value) => value === 'true'),
+  // The in-worker scheduler loop. It runs inside the backup worker role and
+  // elects one leader through a Postgres advisory lock, so N worker tasks
+  // produce one loop that acts. Set SCHEDULER_ENABLED=false to run a worker
+  // fleet with scheduling handled elsewhere.
+  SCHEDULER_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
+  SCHEDULER_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(30_000),
   // A verification that keeps failing to read the artifact is retried this
   // many times before the job is failed.
   VERIFICATION_MAX_ATTEMPTS: z.coerce.number().int().positive().default(3),
@@ -70,6 +95,12 @@ const envSchema = z.object({
   // BACKUP_STALE_AFTER_MS is treated as crashed and re-driven.
   BACKUP_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().positive().default(30_000),
   BACKUP_STALE_AFTER_MS: z.coerce.number().int().positive().default(90_000),
+  // Hard ceiling on a single backup job. A dump that reaches it is stopped and
+  // the job fails permanently instead of holding a worker forever.
+  BACKUP_JOB_TIMEOUT_MINUTES: z.coerce.number().int().positive().default(240),
+  // How long a worker waits for its in-flight job after SIGTERM before it
+  // exits anyway, so a rolling deploy cannot hang on a wedged job.
+  WORKER_DRAIN_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
   // Retry backoff: base * 2^(attempt-1), capped at 15 minutes, per
   // docs/backup-lifecycle.md.
   BACKUP_RETRY_BASE_MS: z.coerce.number().int().positive().default(30_000),

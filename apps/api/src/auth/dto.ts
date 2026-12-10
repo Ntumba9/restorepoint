@@ -29,6 +29,12 @@ export class LoginDto {
   password!: string;
 }
 
+export class LogoutDto {
+  @IsString()
+  @Matches(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/, { message: 'malformed refresh token' })
+  refreshToken!: string;
+}
+
 export class RefreshDto {
   @IsString()
   @Matches(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/, { message: 'malformed refresh token' })

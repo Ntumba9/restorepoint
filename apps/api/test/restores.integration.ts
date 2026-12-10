@@ -45,6 +45,8 @@ async function main(): Promise<void> {
   process.env.JWT_SECRET = 'integration-test-secret-integration-test-secret';
   process.env.API_PORT = String(API_PORT);
   process.env.AWS_DRIVER = 'fake';
+  // The registered instances in this suite are on localhost.
+  process.env.ALLOW_PRIVATE_DATABASE_HOSTS = 'true';
   const api = spawn('node', [join(ROOT, 'apps/api/dist/main.js')], {
     env: { ...process.env },
     stdio: ['ignore', 'pipe', 'pipe'],

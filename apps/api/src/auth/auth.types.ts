@@ -4,6 +4,8 @@ export interface AccessTokenPayload {
   sub: string; // user id
   email: string;
   type: 'access';
+  /** Session the token was minted for; logout and reuse detection revoke it. */
+  sid: string;
 }
 
 export interface AuthTokens {

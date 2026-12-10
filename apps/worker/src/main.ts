@@ -7,10 +7,14 @@ import { publishPendingOutboxEvents } from './outbox/dispatcher.js';
 import { runVerification } from './verification/run-verification.js';
 import { runRestore } from './restore/run-restore-job.js';
 import { recoverStaleRestores } from './restore/recovery.js';
+import { startDrainGuard } from './lifecycle.js';
+import { tryAcquireLeaderLock, type LeaderLock } from './scheduler/leader-lock.js';
+import { runSchedulerTick } from './scheduler/run-scheduler-tick.js';
 
 /**
  * Worker process. One role per process, chosen with WORKER_ROLE:
- *   backup       - outbox dispatcher, backup queue poller, stale-job sweeper
+ *   backup       - outbox dispatcher, backup queue poller, stale-job sweeper,
+ *                  and the scheduler loop (leader-elected, see below)
  *   verification - outbox dispatcher, verification queue poller
  *   restore      - outbox dispatcher, restore queue poller, stale-restore sweeper
  * The dispatcher runs in whichever role owns a queue's consumer, so an
@@ -31,8 +35,29 @@ const prisma = createPrismaClient();
 const drivers = buildAwsDrivers(env);
 
 let stopping = false;
-process.on('SIGINT', () => (stopping = true));
-process.on('SIGTERM', () => (stopping = true));
+let cancelDrain: (() => void) | undefined;
+
+/**
+ * SIGTERM stops the loops from receiving new messages. The job already in hand
+ * is awaited, so a deploy cannot leave a half-written artifact, but the wait is
+ * bounded: past WORKER_DRAIN_TIMEOUT_MS the process exits rather than letting
+ * the orchestrator kill it later.
+ */
+const beginShutdown = (signal: string): void => {
+  if (stopping) {
+    log('worker_shutdown_repeated', { signal });
+    return;
+  }
+  stopping = true;
+  log('worker_stopping', { signal, drainTimeoutMs: env.WORKER_DRAIN_TIMEOUT_MS });
+  cancelDrain = startDrainGuard({
+    timeoutMs: env.WORKER_DRAIN_TIMEOUT_MS,
+    onExpire: () => process.exit(1),
+    log,
+  });
+};
+process.on('SIGINT', () => beginShutdown('SIGINT'));
+process.on('SIGTERM', () => beginShutdown('SIGTERM'));
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -45,6 +70,52 @@ async function dispatcherLoop(): Promise<void> {
     }
     await sleep(env.OUTBOX_POLL_INTERVAL_MS);
   }
+}
+
+/**
+ * The scheduler loop. Every backup worker runs it; exactly one of them leads,
+ * elected by a Postgres advisory lock, and the rest poll for the lock. Losing
+ * the connection means losing the lock, so the loop drops back to follower and
+ * re-elects rather than believing it still leads.
+ */
+async function schedulerLoop(): Promise<void> {
+  let leader: LeaderLock | null = null;
+  let announced: 'leader' | 'follower' | null = null;
+
+  while (!stopping) {
+    if (!leader) {
+      leader = await tryAcquireLeaderLock({
+        connectionString: env.DATABASE_URL,
+        onLost: () => {
+          log('scheduler_leader_lost', {});
+          leader = null;
+          announced = null;
+        },
+      });
+      if (leader) {
+        if (announced !== 'leader') log('scheduler_leader_acquired', {});
+        announced = 'leader';
+      } else if (announced !== 'follower') {
+        log('scheduler_follower', { pollIntervalMs: env.SCHEDULER_POLL_INTERVAL_MS });
+        announced = 'follower';
+      }
+    }
+
+    if (leader) {
+      try {
+        const result = await runSchedulerTick({ prisma, log });
+        if (result.ran > 0 || result.skippedActiveJob > 0 || result.invalid > 0) {
+          log('scheduler_tick', { ...result });
+        }
+      } catch (error) {
+        log('scheduler_error', { error: String(error) });
+      }
+    }
+
+    await sleep(env.SCHEDULER_POLL_INTERVAL_MS);
+  }
+
+  await leader?.release();
 }
 
 async function backupLoops(): Promise<void> {
@@ -81,7 +152,8 @@ async function backupLoops(): Promise<void> {
     }
   })();
 
-  await Promise.all([dispatcherLoop(), sweeper, poller]);
+  const scheduler = env.SCHEDULER_ENABLED ? schedulerLoop() : Promise.resolve();
+  await Promise.all([dispatcherLoop(), sweeper, poller, scheduler]);
 }
 
 async function verificationLoops(): Promise<void> {
@@ -162,6 +234,8 @@ async function main(): Promise<void> {
   } else {
     await restoreLoops();
   }
+  cancelDrain?.();
+  log('worker_drained', {});
   await prisma.$disconnect();
 }
 

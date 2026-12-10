@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { pgSslEnv } from '@restorepoint/database';
 
 export class PgDumpFailed extends Error {
   override name = 'PgDumpFailed';
@@ -15,6 +16,18 @@ export class PgDumpVersionMismatch extends Error {
   override name = 'PgDumpVersionMismatch';
 }
 
+/**
+ * The dump was stopped because the job ran past its deadline. Distinct from a
+ * dump that failed on its own: nothing is wrong with the database, the dump
+ * simply did not finish in the time the platform allows.
+ */
+export class PgDumpAborted extends Error {
+  override name = 'PgDumpAborted';
+  constructor(public readonly reason: string) {
+    super(`pg_dump stopped: ${reason}`);
+  }
+}
+
 export interface PgDumpTarget {
   host: string;
   port: number;
@@ -22,6 +35,10 @@ export interface PgDumpTarget {
   password: string;
   databaseName: string;
   sslMode: string;
+  /** Path to a PEM bundle for verify-full; passed to libpq as PGSSLROOTCERT. */
+  caPath?: string;
+  /** Pinned address; libpq connects here and uses host for the certificate. */
+  address?: string;
 }
 
 /**
@@ -48,6 +65,7 @@ export async function pgDumpMajorVersion(pgDumpBin: string): Promise<number> {
 export async function* streamPgDump(
   pgDumpBin: string,
   target: PgDumpTarget,
+  options: { signal?: AbortSignal } = {},
 ): AsyncIterable<Uint8Array> {
   const args = [
     '--format=custom',
@@ -58,8 +76,16 @@ export async function* streamPgDump(
     `--dbname=${target.databaseName}`,
   ];
   const child = spawn(pgDumpBin, args, {
-    env: { ...process.env, PGPASSWORD: target.password, PGSSLMODE: target.sslMode },
+    env: {
+      ...process.env,
+      PGPASSWORD: target.password,
+      ...pgSslEnv(target.sslMode, target.caPath, target.address),
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
+    // Own process group, so an abort can take the whole tree down. pg_dump is
+    // normally a single process, but a wrapper script is not, and killing the
+    // wrapper alone leaves the real dump running and the pipe open.
+    detached: true,
   });
 
   let stderrTail = '';
@@ -72,15 +98,59 @@ export async function* streamPgDump(
     streamError = error;
   });
 
+  // A dump with no deadline can hold a worker and a half-written multipart
+  // upload indefinitely. Aborting terminates the child and unblocks the
+  // iteration immediately: waiting for the pipe to close would wait for the
+  // child's own children too.
+  let killTimer: NodeJS.Timeout | undefined;
+  const killTree = (signal: NodeJS.Signals): void => {
+    if (child.pid === undefined) return;
+    try {
+      process.kill(-child.pid, signal);
+    } catch {
+      child.kill(signal);
+    }
+  };
+
+  let rejectAbort: ((error: Error) => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    rejectAbort = reject;
+  });
+  aborted.catch(() => undefined);
+  const onAbort = (): void => {
+    killTree('SIGTERM');
+    killTimer = setTimeout(() => killTree('SIGKILL'), 5_000);
+    killTimer.unref?.();
+    child.stdout.destroy();
+    rejectAbort?.(
+      new PgDumpAborted(
+        `deadline reached; stderr tail: ${stderrTail.trim().slice(-300) || 'none'}`,
+      ),
+    );
+  };
+  if (options.signal?.aborted === true) {
+    onAbort();
+  } else {
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+  }
+
+  const closed = once(child, 'close') as Promise<[number | null]>;
+  closed.catch(() => undefined);
+
   let iterationError: unknown;
+  const iterator = child.stdout[Symbol.asyncIterator]();
   try {
-    for await (const chunk of child.stdout) {
-      yield chunk as Uint8Array;
+    for (;;) {
+      const next = await Promise.race([iterator.next(), aborted]);
+      if (next.done === true) break;
+      yield next.value as Uint8Array;
     }
   } catch (error) {
     iterationError = error;
   }
-  const [exitCode] = (await once(child, 'close')) as [number | null];
+  const [exitCode] = await Promise.race([closed, aborted]);
+  if (killTimer !== undefined) clearTimeout(killTimer);
+  options.signal?.removeEventListener('abort', onAbort);
   if (streamError) throw streamError;
   if (iterationError) throw iterationError;
   if (exitCode !== 0) throw new PgDumpFailed(exitCode, stderrTail.trim());
