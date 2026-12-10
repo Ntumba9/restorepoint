@@ -213,13 +213,22 @@ export class DatabaseInstancesService {
       });
       if (!instance) throw new NotFoundException('database instance not found');
 
+      // A verified job whose artifact retention has retired is history, not a
+      // recovery point: the bytes are gone, so it must not answer "when could we
+      // recover to".
       const lastVerified = await tx.backupJob.findFirst({
-        where: { databaseInstanceId: id, status: 'VERIFIED' },
+        where: { databaseInstanceId: id, status: 'VERIFIED', artifact: { expiredAt: null } },
         orderBy: { completedAt: 'desc' },
         select: { id: true, completedAt: true },
       });
       const verifiedBackups = await tx.backupJob.count({
-        where: { databaseInstanceId: id, status: 'VERIFIED' },
+        where: { databaseInstanceId: id, status: 'VERIFIED', artifact: { expiredAt: null } },
+      });
+      const expiredBackups = await tx.backupArtifact.count({
+        where: {
+          expiredAt: { not: null },
+          backupJob: { databaseInstanceId: id },
+        },
       });
       const unverifiedBackups = await tx.backupJob.count({
         where: {
@@ -237,6 +246,7 @@ export class DatabaseInstancesService {
           ? Math.floor((Date.now() - lastVerifiedAt.getTime()) / 1000)
           : null,
         verifiedBackups,
+        expiredBackups,
         unverifiedOrFailedBackups: unverifiedBackups,
         // Honest framing: with no verified backup there is no recovery point.
         recoveryPointAvailable: lastVerifiedAt !== null,

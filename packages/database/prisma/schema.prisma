@@ -215,7 +215,11 @@ model BackupArtifact {
   engineVersion String       @map("engine_version")
   storageClass  String       @default("STANDARD") @map("storage_class")
   uploadedAt    DateTime     @map("uploaded_at")
-  expiresAt     DateTime?    @map("expires_at") // derived from retention policy at creation
+  expiresAt     DateTime?    @map("expires_at") // upper bound from the retention policy at creation
+  // Set when retention retires the artifact: the object is gone, the record is
+  // not. Audit history and the checksum survive the bytes.
+  expiredAt     DateTime?    @map("expired_at")
+  expiredReason String?      @map("expired_reason")
   backupJob     BackupJob    @relation(fields: [backupJobId], references: [id], onDelete: Cascade)
   restoreJobs   RestoreJob[]
 

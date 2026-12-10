@@ -92,6 +92,24 @@ export class FakeArtifactStore implements ArtifactStore {
     return { bucket: this.bucket, key: quarantineKey, versionId: String(this.versionCounter) };
   }
 
+  async delete(ref: ArtifactRef): Promise<void> {
+    const fullKey = this.fullKey(ref.key);
+    if (!this.objects.has(fullKey)) {
+      // S3 treats deleting a missing key as success, so the fake does too.
+      return;
+    }
+    this.objects.delete(fullKey);
+    this.deletedKeys.push(ref.key);
+  }
+
+  /** Test introspection: keys deleted through the store, in order. */
+  readonly deletedKeys: string[] = [];
+
+  /** Test introspection: whether an object is still present. */
+  has(key: string): boolean {
+    return this.objects.has(this.fullKey(key));
+  }
+
   /** Test introspection: encryption settings recorded on a stored object. */
   getEncryption(
     key: string,

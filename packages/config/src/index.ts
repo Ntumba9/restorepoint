@@ -72,6 +72,14 @@ const envSchema = z.object({
     .default('true')
     .transform((value) => value === 'true'),
   SCHEDULER_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(30_000),
+  // The retention loop runs in the backup worker role, leader-elected the same
+  // way the scheduler is. It retires artifacts the schedule's policy no longer
+  // keeps; a tick is a scan, so an hour is frequent enough.
+  RETENTION_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
+  RETENTION_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(3_600_000),
   // A verification that keeps failing to read the artifact is retried this
   // many times before the job is failed.
   VERIFICATION_MAX_ATTEMPTS: z.coerce.number().int().positive().default(3),

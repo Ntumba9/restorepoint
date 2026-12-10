@@ -10,11 +10,13 @@ import { recoverStaleRestores } from './restore/recovery.js';
 import { startDrainGuard } from './lifecycle.js';
 import { tryAcquireLeaderLock, type LeaderLock } from './scheduler/leader-lock.js';
 import { runSchedulerTick } from './scheduler/run-scheduler-tick.js';
+import { runRetentionTick } from './retention/run-retention.js';
 
 /**
  * Worker process. One role per process, chosen with WORKER_ROLE:
  *   backup       - outbox dispatcher, backup queue poller, stale-job sweeper,
- *                  and the scheduler loop (leader-elected, see below)
+ *                  the scheduler loop and the retention loop (both
+ *                  leader-elected, see below)
  *   verification - outbox dispatcher, verification queue poller
  *   restore      - outbox dispatcher, restore queue poller, stale-restore sweeper
  * The dispatcher runs in whichever role owns a queue's consumer, so an
@@ -118,6 +120,58 @@ async function schedulerLoop(): Promise<void> {
   await leader?.release();
 }
 
+/**
+ * The retention loop. Same election as the scheduler, a different lock name, so
+ * a fleet runs one pruner without coupling pruning to firing.
+ */
+async function retentionLoop(): Promise<void> {
+  let leader: LeaderLock | null = null;
+  let announced: 'leader' | 'follower' | null = null;
+
+  while (!stopping) {
+    if (!leader) {
+      leader = await tryAcquireLeaderLock({
+        connectionString: env.DATABASE_URL,
+        name: 'restorepoint:retention',
+        onLost: () => {
+          log('retention_leader_lost', {});
+          leader = null;
+          announced = null;
+        },
+      });
+      if (leader) {
+        if (announced !== 'leader') log('retention_leader_acquired', {});
+        announced = 'leader';
+      } else if (announced !== 'follower') {
+        log('retention_follower', { pollIntervalMs: env.RETENTION_POLL_INTERVAL_MS });
+        announced = 'follower';
+      }
+    }
+
+    if (leader) {
+      try {
+        const result = await runRetentionTick({
+          prisma,
+          artifactStore: drivers.artifactStore,
+          log,
+        });
+        if (result.expired > 0 || result.failed > 0) {
+          log('retention_tick', {
+            ...result,
+            bytesFreed: result.bytesFreed.toString(),
+          });
+        }
+      } catch (error) {
+        log('retention_error', { error: String(error) });
+      }
+    }
+
+    await sleep(env.RETENTION_POLL_INTERVAL_MS);
+  }
+
+  await leader?.release();
+}
+
 async function backupLoops(): Promise<void> {
   const deps = { prisma, ...drivers, env, log };
   const sweeper = (async () => {
@@ -153,7 +207,8 @@ async function backupLoops(): Promise<void> {
   })();
 
   const scheduler = env.SCHEDULER_ENABLED ? schedulerLoop() : Promise.resolve();
-  await Promise.all([dispatcherLoop(), sweeper, poller, scheduler]);
+  const retention = env.RETENTION_ENABLED ? retentionLoop() : Promise.resolve();
+  await Promise.all([dispatcherLoop(), sweeper, poller, scheduler, retention]);
 }
 
 async function verificationLoops(): Promise<void> {

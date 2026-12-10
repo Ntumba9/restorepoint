@@ -191,4 +191,16 @@ export class S3ArtifactStore implements ArtifactStore {
       versionId: copy.VersionId ?? '',
     };
   }
+
+  async delete(ref: ArtifactRef): Promise<void> {
+    // VersionId is passed when we have one: on a versioned bucket a plain
+    // DeleteObject only writes a delete marker and the bytes stay billable.
+    await this.client.send(
+      new DeleteObjectCommand({
+        Bucket: ref.bucket,
+        Key: ref.key,
+        VersionId: ref.versionId && ref.versionId !== 'unversioned' ? ref.versionId : undefined,
+      }),
+    );
+  }
 }
