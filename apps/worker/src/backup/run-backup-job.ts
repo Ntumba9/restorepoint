@@ -232,6 +232,12 @@ export async function runBackupJob(
       }),
     });
 
+    // Stop the heartbeat before the handoff. The commit below clears the lease
+    // so verification can claim the job; a tick landing after that clear would
+    // leave the job VERIFYING with a fresh heartbeat and verification would
+    // refuse to claim it until the lease went stale.
+    stopHeartbeat();
+
     // Artifact commit: artifact row, job status, audit row and the
     // verification request land in one transaction, so a crash here can only
     // ever re-drive the whole job (idempotency key), never half-commit it.
