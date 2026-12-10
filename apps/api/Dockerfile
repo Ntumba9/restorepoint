@@ -31,6 +31,7 @@ COPY packages/aws/package.json packages/aws/
 COPY packages/config/package.json packages/config/
 COPY packages/database/package.json packages/database/
 COPY packages/types/package.json packages/types/
+COPY packages/scheduling/package.json packages/scheduling/
 RUN npm ci
 
 COPY tsconfig.base.json ./

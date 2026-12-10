@@ -63,6 +63,15 @@ const envSchema = z.object({
     .enum(['true', 'false'])
     .default('false')
     .transform((value) => value === 'true'),
+  // The in-worker scheduler loop. It runs inside the backup worker role and
+  // elects one leader through a Postgres advisory lock, so N worker tasks
+  // produce one loop that acts. Set SCHEDULER_ENABLED=false to run a worker
+  // fleet with scheduling handled elsewhere.
+  SCHEDULER_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
+  SCHEDULER_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(30_000),
   // A verification that keeps failing to read the artifact is retried this
   // many times before the job is failed.
   VERIFICATION_MAX_ATTEMPTS: z.coerce.number().int().positive().default(3),

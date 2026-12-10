@@ -155,9 +155,13 @@ model BackupSchedule {
   databaseInstanceId     String           @map("database_instance_id") @db.Uuid
   retentionPolicyId      String           @map("retention_policy_id") @db.Uuid
   cronExpression         String           @map("cron_expression") // validated on write; mirrored to EventBridge
+  // IANA zone the cron expression is written in. Explicit, because "0 2 * * *"
+  // means different instants in different zones.
+  timezone               String           @default("UTC")
   enabled                Boolean          @default(true)
   eventBridgeScheduleArn String?          @map("event_bridge_schedule_arn") // null until synced
   nextRunAt              DateTime?        @map("next_run_at")
+  lastRunAt              DateTime?        @map("last_run_at")
   createdAt              DateTime         @default(now()) @map("created_at")
   updatedAt              DateTime         @updatedAt @map("updated_at")
   databaseInstance       DatabaseInstance @relation(fields: [databaseInstanceId], references: [id], onDelete: Cascade)

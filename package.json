@@ -12,7 +12,7 @@
     "dev:api": "npm run dev --workspace apps/api",
     "predev:worker": "npm run build:packages",
     "dev:worker": "npm run dev --workspace apps/worker",
-    "build:packages": "npm run build --workspace packages/types --workspace packages/config --workspace packages/aws --workspace packages/database --if-present",
+    "build:packages": "npm run build --workspace packages/types --workspace packages/scheduling --workspace packages/config --workspace packages/aws --workspace packages/database --if-present",
     "build": "npm run build:packages && npm run build --workspace apps/api --workspace apps/worker --if-present",
     "pretypecheck": "npm run build:packages",
     "typecheck": "npm run typecheck --workspaces --if-present",
@@ -22,7 +22,7 @@
     "localstack:init": "bash scripts/dev/localstack-init.sh",
     "seed": "bash scripts/dev/seed.sh",
     "test:unit": "node --import tsx --test packages/*/test/*.unit.test.ts apps/*/test/unit/*.unit.test.ts",
-    "test:integration": "npm run test:integration:migrations && npm run test:integration:rls && npm run test:integration:auth && npm run test:integration:instances && npm run test:integration:backup && npm run test:integration:verification && npm run test:integration:restore && npm run test:integration:restores-api",
+    "test:integration": "npm run test:integration:migrations && npm run test:integration:rls && npm run test:integration:auth && npm run test:integration:schedules && npm run test:integration:instances && npm run test:integration:scheduler && npm run test:integration:backup && npm run test:integration:verification && npm run test:integration:restore && npm run test:integration:restores-api",
     "test:integration:rls": "tsx packages/database/test/rls.integration.ts",
     "test:integration:auth": "npm run build && tsx apps/api/test/auth.integration.ts",
     "test:integration:instances": "npm run build && tsx apps/api/test/instances.integration.ts",
@@ -30,7 +30,9 @@
     "test:integration:verification": "npm run build:packages && tsx apps/worker/test/verification.integration.ts",
     "test:integration:restore": "npm run build:packages && tsx apps/worker/test/restore.integration.ts",
     "test:integration:restores-api": "npm run build && tsx apps/api/test/restores.integration.ts",
-    "test:integration:migrations": "tsx packages/database/test/migration-0006.integration.ts"
+    "test:integration:migrations": "tsx packages/database/test/migration-0006.integration.ts",
+    "test:integration:schedules": "npm run build && tsx apps/api/test/schedules.integration.ts",
+    "test:integration:scheduler": "npm run build:packages && tsx apps/worker/test/scheduler.integration.ts"
   },
   "devDependencies": {
     "@types/node": "^20.14.0",
