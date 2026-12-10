@@ -17,7 +17,7 @@ RestorePoint is built around the position that **a successful upload is not a su
 
 ## Core capabilities (specified)
 
-- Register PostgreSQL database instances and configure automated backup schedules.
+- Register PostgreSQL database instances and run backups on demand (scheduled backups are specified but not implemented: the data model exists, the scheduler does not).
 - Execute logical backups (`pg_dump` custom format) asynchronously via a job queue.
 - Store encrypted backup artifacts in Amazon S3 (SSE-KMS), with versioning and lifecycle policies.
 - Verify every backup: SHA-256 checksum recomputation and archive structure validation, recorded as verification reports.
