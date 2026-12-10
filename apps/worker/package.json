@@ -12,6 +12,7 @@
     "@restorepoint/aws": "*",
     "@restorepoint/config": "*",
     "@restorepoint/database": "*",
+    "@restorepoint/observability": "*",
     "@restorepoint/scheduling": "*",
     "@restorepoint/types": "*",
     "pg": "^8.23.1",

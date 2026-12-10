@@ -117,6 +117,8 @@ const envSchema = z.object({
 
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
   LOG_FORMAT: z.enum(['json', 'pretty']).default('json'),
+  // CloudWatch namespace the embedded metric format lines are published under.
+  METRICS_NAMESPACE: z.string().min(1).default('RestorePoint'),
 });
 
 export type Env = z.infer<typeof envSchema>;

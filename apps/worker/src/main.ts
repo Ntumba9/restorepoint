@@ -1,4 +1,5 @@
 import { loadEnv } from '@restorepoint/config';
+import { createLogger } from '@restorepoint/observability';
 import { createPrismaClient } from '@restorepoint/database';
 import { buildAwsDrivers } from './aws.js';
 import { runBackupJob } from './backup/run-backup-job.js';
@@ -23,10 +24,22 @@ import { runRetentionTick } from './retention/run-retention.js';
  * outbox row is only published by a process that can also consume it.
  */
 
-const log = (event: string, fields: Record<string, unknown>) =>
-  console.log(JSON.stringify({ level: 'info', event, ...fields }));
-
 const env = loadEnv(process.env);
+
+/**
+ * One logger for the process, from the shared package: LOG_LEVEL is enforced
+ * here (it used to be a variable nothing read), every line carries the service
+ * and the role, and a field named password, token or connectionString is
+ * redacted before it reaches stdout.
+ */
+const logger = createLogger({
+  service: 'worker',
+  role: env.WORKER_ROLE ?? 'unassigned',
+  level: env.LOG_LEVEL,
+  format: env.LOG_FORMAT,
+  namespace: env.METRICS_NAMESPACE,
+});
+const log = (event: string, fields: Record<string, unknown>): void => logger.info(event, fields);
 
 if (!env.WORKER_ROLE) {
   console.error('WORKER_ROLE is required: backup | verification | restore');

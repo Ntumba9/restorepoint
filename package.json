@@ -12,7 +12,7 @@
     "dev:api": "npm run dev --workspace apps/api",
     "predev:worker": "npm run build:packages",
     "dev:worker": "npm run dev --workspace apps/worker",
-    "build:packages": "npm run build --workspace packages/types --workspace packages/scheduling --workspace packages/config --workspace packages/aws --workspace packages/database --if-present",
+    "build:packages": "npm run build --workspace packages/types --workspace packages/scheduling --workspace packages/config --workspace packages/aws --workspace packages/observability --workspace packages/database --if-present",
     "build": "npm run build:packages && npm run build --workspace apps/api --workspace apps/worker --if-present",
     "pretypecheck": "npm run build:packages",
     "typecheck": "npm run typecheck --workspaces --if-present",
