@@ -1,8 +1,9 @@
 name: ci
 
 on:
+  # Every branch push, not only main: a feature branch gets the same checks as
+  # a pull request, so a failing test is visible before the PR is opened.
   push:
-    branches: [main]
   pull_request:
 
 permissions:
