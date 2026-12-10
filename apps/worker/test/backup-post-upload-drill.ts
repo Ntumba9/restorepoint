@@ -36,7 +36,7 @@ import { publishPendingOutboxEvents } from '../src/outbox/dispatcher.js';
 import { createTempDir } from '../src/process/managed-child.js';
 import { DrillRecorder } from './support/drill-evidence.js';
 import { FileArtifactStore } from './support/file-artifact-store.js';
-import { waitUntilNotRunning } from './support/process-state.js';
+import { processIdentity, waitUntilNotRunning } from './support/process-state.js';
 
 const STALE_MS = 1000;
 const VISIBILITY_MS = 8000;
@@ -106,6 +106,7 @@ export async function runPostUploadDrill(options: DrillOptions): Promise<void> {
 
   try {
     let dumpPid: number | undefined;
+    let dumpStarttime: string | undefined;
     const reached = new Promise<ChildMessage>((resolve, reject) => {
       const timeout = setTimeout(
         () => reject(new Error(`timed out waiting for the worker to reach ${stopAt}`)),
@@ -114,6 +115,7 @@ export async function runPostUploadDrill(options: DrillOptions): Promise<void> {
       child.on('message', (message: ChildMessage & { pid?: number }) => {
         if (message.type === 'dump-pid') {
           dumpPid = message.pid;
+          dumpStarttime = processIdentity(message.pid).starttime;
           return;
         }
         clearTimeout(timeout);
@@ -200,7 +202,7 @@ export async function runPostUploadDrill(options: DrillOptions): Promise<void> {
     assert.equal(child.kill('SIGKILL'), true);
     assert.equal(await exited, 'SIGKILL');
     assert.ok(dumpPid !== undefined, 'the worker reported its dump pid');
-    const dumpState = await waitUntilNotRunning(dumpPid, 5_000);
+    const dumpState = await waitUntilNotRunning(dumpPid, 5_000, dumpStarttime);
     assert.notEqual(dumpState, 'running', 'pg_dump was not left running after the worker died');
 
     const afterDeath = await job();

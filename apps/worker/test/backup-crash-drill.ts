@@ -9,7 +9,7 @@ import { FakeArtifactStore, FakeJobQueue } from '@restorepoint/aws';
 import type { PrismaClient } from '@restorepoint/database';
 import type { BackupRequestedMessage } from '../src/aws.js';
 import { runStaleScannerPass, startStaleJobScanner } from '../src/backup/stale-scanner.js';
-import { waitUntilNotRunning } from './support/process-state.js';
+import { processIdentity, waitUntilNotRunning } from './support/process-state.js';
 import { runBackupJob, type BackupWorkerDeps } from '../src/backup/run-backup-job.js';
 
 const STALE_MS = 1000;
@@ -65,6 +65,9 @@ export async function runCrashDrill({
   );
   try {
     let dumpPid: number | undefined;
+    // The dump's start time pins the pid to this process, so a reused pid cannot
+    // be mistaken for the dump still running.
+    let dumpStarttime: string | undefined;
     const barrier = new Promise<{ key: string; bytes: number }>((resolve, reject) => {
       const timeout = setTimeout(
         () => reject(new Error('timed out waiting for the first dump chunk')),
@@ -75,6 +78,7 @@ export async function runCrashDrill({
         (message: { type: string; key?: string; bytes?: number; pid?: number }) => {
           if (message.type === 'dump-pid') {
             dumpPid = message.pid;
+            dumpStarttime = processIdentity(message.pid).starttime;
             return;
           }
           clearTimeout(timeout);
@@ -112,7 +116,7 @@ export async function runCrashDrill({
     // source database and writing into a pipe nobody reads. A defunct entry is
     // the container's init not reaping it, not work in progress.
     assert.ok(dumpPid !== undefined, 'the worker reported its dump pid');
-    const dumpState = await waitUntilNotRunning(dumpPid, 5_000);
+    const dumpState = await waitUntilNotRunning(dumpPid, 5_000, dumpStarttime);
     assert.notEqual(dumpState, 'running', 'pg_dump was not left running after the worker died');
     assert.equal((await job()).status, 'UPLOADING', 'process exit did not run failure cleanup');
     assert.equal((await artifacts()).length, 0);
