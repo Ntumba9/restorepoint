@@ -11,9 +11,12 @@ import type { AwsClientConfig } from '../artifact-store/s3.js';
 
 /**
  * SQS JobQueue. Payloads are JSON. The queue is a standard queue (at-least-
- * once): the idempotency key travels as a message attribute so consumers can
- * dedup, and the transactional outbox is what actually guarantees once-only
- * enqueue. Long polling on receive.
+ * once): the idempotency key travels as a message attribute for consumers and
+ * operators, but SQS itself does not deduplicate. Exactly-once delivery is not
+ * claimed anywhere: the outbox publishes before it stamps, so a crash can
+ * duplicate a message, and every consumer claims the job with a conditional
+ * status transition so a duplicate cannot run the work twice. Long polling on
+ * receive.
  */
 export class SqsJobQueue<TPayload> implements JobQueue<TPayload> {
   private readonly client: SQSClient;

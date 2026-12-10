@@ -132,6 +132,8 @@ async function main(): Promise<void> {
     JWT_SECRET: 'integration-test-secret-integration-test-secret',
     DATABASE_URL: workerUrl,
     AWS_DRIVER: 'fake',
+    // The source database in this suite is the embedded server on localhost.
+    ALLOW_PRIVATE_DATABASE_HOSTS: 'true',
     PG_DUMP_BIN,
     BACKUP_HEARTBEAT_INTERVAL_MS: '200',
     BACKUP_STALE_AFTER_MS: '1000',
@@ -238,6 +240,53 @@ async function main(): Promise<void> {
     where: { eventType: 'BACKUP_REQUESTED' },
   });
   check('outbox row stamped published', outboxRow?.publishedAt !== null);
+
+  // --- 1b. A queue failure must never mark a row published ------------------
+  // This is the crash window that used to lose jobs: stamp first, publish
+  // second, and a failure between them leaves nothing on the queue and nothing
+  // looking for it. The dispatcher now publishes first, so a send failure
+  // leaves the row pending for the next poll.
+  const jobIdUnpublished = await enqueueBackup(`manual:${instanceId}:outbox-failure`);
+  const brokenQueue = new FakeJobQueue<BackupRequestedMessage>(50);
+  brokenQueue.send = async () => {
+    throw new Error('sqs unavailable (test)');
+  };
+  let publishThrew = false;
+  try {
+    await publishPendingOutboxEvents({
+      prisma,
+      backupQueue: brokenQueue,
+      verificationQueue,
+      log: () => undefined,
+    });
+  } catch {
+    publishThrew = true;
+  }
+  check('dispatcher propagates a send failure', publishThrew);
+  const unpublishedRow = await platformPrisma.outboxEvent.findFirst({
+    where: { eventType: 'BACKUP_REQUESTED', publishedAt: null },
+  });
+  check(
+    'a failed publish leaves the row unpublished for the next poll',
+    unpublishedRow !== null,
+    `payload=${JSON.stringify(unpublishedRow?.payload ?? null)}`,
+  );
+  check('a failed publish enqueues nothing', backupQueue.pendingCount() === 1);
+  await publishPendingOutboxEvents({
+    prisma,
+    backupQueue,
+    verificationQueue,
+    log: () => undefined,
+  });
+  check('the next poll publishes the row', backupQueue.pendingCount() === 2);
+  // Remove the extra message and row so the rest of the suite sees one job.
+  for (const message of await backupQueue.receive(5, 0)) {
+    if (message.payload.backupJobId !== jobId1) await backupQueue.delete(message.receiptHandle);
+  }
+  if (unpublishedRow !== null) {
+    await platformPrisma.outboxEvent.delete({ where: { id: unpublishedRow.id } });
+  }
+  await platformPrisma.backupJob.delete({ where: { id: jobIdUnpublished } });
 
   if (!dumpToolAvailable) {
     skip(
