@@ -70,8 +70,7 @@ export async function sessionFetch<T>(
   path: string,
   options: { method?: string; body?: unknown } = {},
 ): Promise<T> {
-  const token = accessToken();
-  const organisation = organisationId();
+  const [token, organisation] = await Promise.all([accessToken(), organisationId()]);
   if (!token || !organisation) {
     throw new ApiError(401, 'not signed in');
   }

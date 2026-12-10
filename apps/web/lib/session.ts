@@ -11,8 +11,9 @@ export const REFRESH_COOKIE = 'rp_refresh';
 export const ORGANISATION_COOKIE = 'rp_org';
 export const ORGANISATION_NAME_COOKIE = 'rp_org_name';
 
-export function accessToken(): string | null {
-  return cookies().get(ACCESS_COOKIE)?.value ?? null;
+export async function accessToken(): Promise<string | null> {
+  const store = await cookies();
+  return store.get(ACCESS_COOKIE)?.value ?? null;
 }
 
 /**
@@ -23,14 +24,17 @@ export function accessToken(): string | null {
  * next to the token. It is not a secret: the API checks the membership on every
  * request regardless of what this cookie says.
  */
-export function organisationId(): string | null {
-  return cookies().get(ORGANISATION_COOKIE)?.value ?? null;
+export async function organisationId(): Promise<string | null> {
+  const store = await cookies();
+  return store.get(ORGANISATION_COOKIE)?.value ?? null;
 }
 
-export function organisationName(): string | null {
-  return cookies().get(ORGANISATION_NAME_COOKIE)?.value ?? null;
+export async function organisationName(): Promise<string | null> {
+  const store = await cookies();
+  return store.get(ORGANISATION_NAME_COOKIE)?.value ?? null;
 }
 
-export function isSignedIn(): boolean {
-  return accessToken() !== null && organisationId() !== null;
+export async function isSignedIn(): Promise<boolean> {
+  const [token, organisation] = await Promise.all([accessToken(), organisationId()]);
+  return token !== null && organisation !== null;
 }

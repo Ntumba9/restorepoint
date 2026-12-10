@@ -11,16 +11,17 @@ function humanAge(seconds: number | null): string {
   return `${Math.floor(seconds / 86_400)}d`;
 }
 
-export default async function InstancePage({ params }: { params: { id: string } }) {
-  if (!isSignedIn()) redirect('/login');
+export default async function InstancePage({ params }: { params: Promise<{ id: string }> }) {
+  if (!(await isSignedIn())) redirect('/login');
+  const { id } = await params;
 
   let instance: DatabaseInstance | null = null;
   let rpo: RecoveryPointStatus | null = null;
   let error: string | null = null;
   try {
     [instance, rpo] = await Promise.all([
-      sessionFetch<DatabaseInstance>(`/v1/database-instances/${params.id}`),
-      sessionFetch<RecoveryPointStatus>(`/v1/database-instances/${params.id}/rpo`),
+      sessionFetch<DatabaseInstance>(`/v1/database-instances/${id}`),
+      sessionFetch<RecoveryPointStatus>(`/v1/database-instances/${id}/rpo`),
     ]);
   } catch (caught) {
     error =

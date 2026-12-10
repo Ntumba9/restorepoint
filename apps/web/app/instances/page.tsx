@@ -5,7 +5,7 @@ import { isSignedIn } from '@/lib/session';
 import type { DatabaseInstance } from '@/lib/types';
 
 export default async function InstancesPage() {
-  if (!isSignedIn()) redirect('/login');
+  if (!(await isSignedIn())) redirect('/login');
 
   let instances: DatabaseInstance[] = [];
   let error: string | null = null;

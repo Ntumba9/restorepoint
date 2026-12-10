@@ -6,7 +6,7 @@ import type { RestoreJob } from '@/lib/types';
 const TERMINAL = new Set(['READY', 'FAILED', 'REJECTED']);
 
 export default async function RestoresPage() {
-  if (!isSignedIn()) redirect('/login');
+  if (!(await isSignedIn())) redirect('/login');
 
   let restores: RestoreJob[] = [];
   let error: string | null = null;

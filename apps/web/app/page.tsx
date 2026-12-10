@@ -12,7 +12,7 @@ import type { DatabaseInstance, RestoreJob } from '@/lib/types';
  * claim about the platform and an outage is not.
  */
 export default async function OverviewPage() {
-  if (!isSignedIn()) redirect('/login');
+  if (!(await isSignedIn())) redirect('/login');
 
   let instances: DatabaseInstance[] = [];
   let restores: RestoreJob[] = [];
