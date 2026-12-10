@@ -104,6 +104,35 @@ async function main(): Promise<void> {
     }
   }
 
+  // Visibility extension, the way the worker's heartbeat does it: keep pushing
+  // the deadline out while "the job is still running" and the message must not
+  // come back. This exercises the call the heartbeat makes (changeVisibility on
+  // the live receipt handle) for longer than the queue's visibility timeout; it
+  // does not run the worker process itself.
+  const held = await (async () => {
+    const [message] = await queue.receive(1, 10);
+    if (!message) return undefined;
+    const until = Date.now() + 45_000;
+    let extensions = 0;
+    while (Date.now() < until) {
+      await queue.changeVisibility?.(message.receiptHandle, 30_000);
+      extensions += 1;
+      const during = await queue.receive(1, 0);
+      if (during.length > 0) {
+        for (const extra of during) await queue.delete(extra.receiptHandle);
+        return { extensions, redeliveredDuringExtension: true };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
+    }
+    await queue.delete(message.receiptHandle);
+    return { extensions, redeliveredDuringExtension: false };
+  })();
+  check(
+    'a message whose visibility is extended is not redelivered while it is held',
+    held !== undefined && held.extensions >= 5 && held.redeliveredDuringExtension === false,
+    held === undefined ? 'no message available' : `${held.extensions} extensions`,
+  );
+
   // Duplicate delivery: the same payload sent twice is two messages, because a
   // standard queue does not deduplicate. The platform relies on that being true
   // and absorbs the duplicate in the job state machine.

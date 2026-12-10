@@ -61,7 +61,9 @@ async function run(input: Input): Promise<void> {
       artifactStore,
       backupQueue,
       keyManager: new FakeKeyManager(),
-      log: () => undefined,
+      log: (event, fields) => {
+        if (event === 'dump_spawned') process.send?.({ type: 'dump-pid', pid: fields.pid });
+      },
     },
     {
       receiptHandle: 'crash-drill-in-flight',

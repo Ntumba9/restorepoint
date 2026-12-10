@@ -96,7 +96,11 @@ async function run(input: Input): Promise<void> {
       artifactStore,
       backupQueue,
       keyManager: new FakeKeyManager(),
-      log: () => undefined,
+      // The dump's pid goes to the parent so it can check what happened to the
+      // process after the worker is killed.
+      log: (event, fields) => {
+        if (event === 'dump_spawned') process.send?.({ type: 'dump-pid', pid: fields.pid });
+      },
       ...(faults ? { faults } : {}),
     },
     {

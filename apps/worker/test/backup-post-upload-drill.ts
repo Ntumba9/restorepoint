@@ -36,6 +36,7 @@ import { publishPendingOutboxEvents } from '../src/outbox/dispatcher.js';
 import { createTempDir } from '../src/process/managed-child.js';
 import { DrillRecorder } from './support/drill-evidence.js';
 import { FileArtifactStore } from './support/file-artifact-store.js';
+import { waitUntilNotRunning } from './support/process-state.js';
 
 const STALE_MS = 1000;
 const VISIBILITY_MS = 8000;
@@ -81,7 +82,8 @@ export async function runPostUploadDrill(options: DrillOptions): Promise<void> {
   const verificationQueue = new FakeJobQueue<VerificationRequestedMessage>(50);
   const artifactsOnDisk = createTempDir(`rp-${scenario}-artifacts-`);
   const store = new FileArtifactStore(artifactsOnDisk.path, BUCKET);
-  await queue.send({ backupJobId: jobId }, jobId);
+  const correlationId = `00-${randomUUID().replace(/-/g, '')}-${randomUUID().slice(0, 16)}-01`;
+  await queue.send({ backupJobId: jobId }, jobId, correlationId);
   const [first] = await queue.receive(1, 0);
   assert.ok(first, 'the broker delivered the job once');
   assert.equal(first.approximateReceiveCount, 1);
@@ -103,12 +105,17 @@ export async function runPostUploadDrill(options: DrillOptions): Promise<void> {
   const workerId = `worker-${child.pid ?? 'unknown'}`;
 
   try {
+    let dumpPid: number | undefined;
     const reached = new Promise<ChildMessage>((resolve, reject) => {
       const timeout = setTimeout(
         () => reject(new Error(`timed out waiting for the worker to reach ${stopAt}`)),
         30_000,
       );
-      child.once('message', (message: ChildMessage) => {
+      child.on('message', (message: ChildMessage & { pid?: number }) => {
+        if (message.type === 'dump-pid') {
+          dumpPid = message.pid;
+          return;
+        }
         clearTimeout(timeout);
         resolve(message);
       });
@@ -177,6 +184,7 @@ export async function runPostUploadDrill(options: DrillOptions): Promise<void> {
       jobId,
       workerId,
       pid: child.pid,
+      correlationId,
       attempt: before.attempt,
       queueReceiveCount: first.approximateReceiveCount,
       jobStatus: before.status,
@@ -186,11 +194,14 @@ export async function runPostUploadDrill(options: DrillOptions): Promise<void> {
         sha256: uploadedVersion.sha256,
         sizeBytes: uploadedVersion.sizeBytes,
       },
-      detail: { point: stopAt },
+      detail: { point: stopAt, dumpPid },
     });
 
     assert.equal(child.kill('SIGKILL'), true);
     assert.equal(await exited, 'SIGKILL');
+    assert.ok(dumpPid !== undefined, 'the worker reported its dump pid');
+    const dumpState = await waitUntilNotRunning(dumpPid, 5_000);
+    assert.notEqual(dumpState, 'running', 'pg_dump was not left running after the worker died');
 
     const afterDeath = await job();
     assert.equal(afterDeath.status, before.status, 'process death changed nothing by itself');
@@ -228,6 +239,7 @@ export async function runPostUploadDrill(options: DrillOptions): Promise<void> {
         phase: 'recovered',
         jobId,
         workerId,
+        correlationId,
         attempt: recovered.attempt,
         previousJobStatus: before.status,
         jobStatus: recovered.status,
@@ -274,6 +286,7 @@ export async function runPostUploadDrill(options: DrillOptions): Promise<void> {
         phase: 'retried',
         jobId,
         workerId,
+        correlationId,
         attempt: final.attempt,
         queueReceiveCount: redelivery.approximateReceiveCount,
         previousJobStatus: recovered.status,
@@ -286,6 +299,7 @@ export async function runPostUploadDrill(options: DrillOptions): Promise<void> {
           sizeBytes: Number(artifact.sizeBytes),
         },
         detail: {
+          dumpStateAfterKill: dumpState,
           versionsOnKey: versionsAfter.length,
           orphanVersionId: uploadedVersion.versionId,
           audits: finalAudits.map(({ action }) => action),
@@ -374,6 +388,7 @@ export async function runPostUploadDrill(options: DrillOptions): Promise<void> {
         phase: 'duplicate-dropped',
         jobId,
         workerId,
+        correlationId,
         attempt: final.attempt,
         queueReceiveCount: redelivery.approximateReceiveCount,
         previousJobStatus: before.status,
@@ -386,6 +401,7 @@ export async function runPostUploadDrill(options: DrillOptions): Promise<void> {
           sizeBytes: Number(artifact.sizeBytes),
         },
         detail: {
+          dumpStateAfterKill: dumpState,
           artifactRows: rows.length,
           verificationRequests: await verificationRequests(),
           verificationMessages: forThisJob.length,

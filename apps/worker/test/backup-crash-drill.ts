@@ -9,6 +9,7 @@ import { FakeArtifactStore, FakeJobQueue } from '@restorepoint/aws';
 import type { PrismaClient } from '@restorepoint/database';
 import type { BackupRequestedMessage } from '../src/aws.js';
 import { runStaleScannerPass, startStaleJobScanner } from '../src/backup/stale-scanner.js';
+import { waitUntilNotRunning } from './support/process-state.js';
 import { runBackupJob, type BackupWorkerDeps } from '../src/backup/run-backup-job.js';
 
 const STALE_MS = 1000;
@@ -43,8 +44,9 @@ export async function runCrashDrill({
     });
   const queue = new FakeJobQueue<BackupRequestedMessage>(VISIBILITY_MS);
   const store = new FakeArtifactStore('restorepoint-crash-test');
+  const correlationId = `00-${randomUUID().replace(/-/g, '')}-${randomUUID().slice(0, 16)}-01`;
   // Dispatch once here so the fake broker lives independently of the child.
-  await queue.send({ backupJobId: jobId }, jobId);
+  await queue.send({ backupJobId: jobId }, jobId, correlationId);
   const [first] = await queue.receive(1, 0);
   assert.ok(first, 'initial broker delivery');
   assert.equal(first.approximateReceiveCount, 1);
@@ -62,16 +64,24 @@ export async function runCrashDrill({
     child.once('close', (_, signal) => resolve(signal)),
   );
   try {
+    let dumpPid: number | undefined;
     const barrier = new Promise<{ key: string; bytes: number }>((resolve, reject) => {
       const timeout = setTimeout(
         () => reject(new Error('timed out waiting for the first dump chunk')),
         15_000,
       );
-      child.once('message', (message: { type: string; key: string; bytes: number }) => {
-        clearTimeout(timeout);
-        if (message.type !== 'dump-chunk') reject(new Error('unexpected worker message'));
-        else resolve(message);
-      });
+      child.on(
+        'message',
+        (message: { type: string; key?: string; bytes?: number; pid?: number }) => {
+          if (message.type === 'dump-pid') {
+            dumpPid = message.pid;
+            return;
+          }
+          clearTimeout(timeout);
+          if (message.type !== 'dump-chunk') reject(new Error('unexpected worker message'));
+          else resolve({ key: String(message.key), bytes: Number(message.bytes) });
+        },
+      );
       child.once('error', (error) => {
         clearTimeout(timeout);
         reject(error);
@@ -97,12 +107,23 @@ export async function runCrashDrill({
     assert.deepEqual(await queue.receive(1, 0), [], 'the delivery remains in flight');
     assert.equal(child.kill('SIGKILL'), true);
     assert.equal(await exited, 'SIGKILL');
+    // The dump is a separate process with its own lifetime. After the worker is
+    // gone it must not still be running: a running dump would keep reading the
+    // source database and writing into a pipe nobody reads. A defunct entry is
+    // the container's init not reaping it, not work in progress.
+    assert.ok(dumpPid !== undefined, 'the worker reported its dump pid');
+    const dumpState = await waitUntilNotRunning(dumpPid, 5_000);
+    assert.notEqual(dumpState, 'running', 'pg_dump was not left running after the worker died');
     assert.equal((await job()).status, 'UPLOADING', 'process exit did not run failure cleanup');
     assert.equal((await artifacts()).length, 0);
     assert.equal(await verificationCount(), 0);
     assert.equal((await audits()).length, 0);
     trace('worker-killed', {
       signal: 'SIGKILL',
+      correlationId,
+      workerPid: child.pid,
+      dumpPid,
+      dumpStateAfterKill: dumpState,
       bytesRead: chunk.bytes,
       status: before.status,
       attempt: before.attempt,

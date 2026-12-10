@@ -64,10 +64,17 @@ so a shutdown cannot leave a dump running with no owner.
 
 A worker killed outright (`SIGKILL`) can run nothing, so the dump has to die on
 its own: its stdout pipe is read by the worker, and when the reader disappears the
-next write fails and `pg_dump` exits. The abrupt drill asserts the dump process is
-no longer running. It can still appear in the process table as a zombie entry
-reparented to init, because the process that would have reaped it is gone; that is
-a property of the container's init, not of the worker.
+next write fails and `pg_dump` exits. Both abrupt drills report the dump pid and
+assert on its `/proc` state after the kill, which distinguishes a process that is
+still running (an orphan that could keep reading the source database and writing
+into a pipe nobody reads) from a defunct entry that has already exited and is
+waiting to be reaped. Locally the state after the kill was `defunct`: the dump had
+exited on its own, and only the container's init had not reaped it. The drill fails
+if the state is still `running`.
+
+The drills do not measure CPU or connection usage of a still-running orphan,
+because none was observed; a state of `running` at the assertion would fail the
+drill rather than be tolerated.
 
 ## Evidence
 
@@ -84,10 +91,14 @@ connection string or the secret reference.
   Multipart upload residue, S3 lifecycle cleanup, KMS grants at rest and ECS task
   teardown are untested.
 - **SQS semantics.** `apps/worker/test/aws-sqs.integration.ts` covers real
-  delivery, visibility, receive counts, receipt-handle replacement, visibility
-  extension, acknowledgement, duplicate sends and dead-letter redrive, but it
-  skips unless `AWS_SQS_TEST_QUEUE_URL` is set. It has not been executed against
-  AWS.
+  delivery, visibility expiry, receive counts, receipt-handle replacement,
+  `ChangeMessageVisibility`, acknowledgement, duplicate sends and dead-letter
+  redrive. Its extension check holds a message by repeatedly calling
+  `ChangeMessageVisibility` on the live receipt handle, which is the call the
+  worker's heartbeat makes, for longer than the queue's visibility timeout; it
+  does not run the worker process, so it proves the queue honours the call, not
+  that the heartbeat loop keeps a long dump's message alive. The suite skips
+  unless `AWS_SQS_TEST_QUEUE_URL` is set and has not been executed against AWS.
 - **Restore.** `VERIFYING` is a handoff. A matching checksum and a readable
   archive listing are not a restore and not a `READY` state.
 - **Timing.** The drills use one-second stale windows and eight-second visibility
