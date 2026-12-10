@@ -42,13 +42,13 @@ RUN npm run build:packages && npm run build --workspace apps/api
 FROM node:20-bookworm-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
-# The npm bundled in the node image ships a vulnerable cross-spawn. The image
-# runs `node` directly, so replacing npm here is safe and keeps the scan clean.
+# The npm bundled in the node image ships a vulnerable cross-spawn; npm 11 is
+# the newest major that still supports Node 20 (npm 12 needs Node 22+).
 RUN apt-get update \
  && apt-get -y upgrade \
  && apt-get install -y --no-install-recommends openssl ca-certificates libstdc++6 \
  && rm -rf /var/lib/apt/lists/* \
- && npm install -g npm@latest \
+ && npm install -g npm@11 \
  && groupadd --system --gid 10001 restorepoint \
  && useradd --system --uid 10001 --gid restorepoint --home-dir /app --shell /usr/sbin/nologin restorepoint
 
