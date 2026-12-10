@@ -60,10 +60,37 @@ apply Terraform and does not run migrations.
 | `terraform fmt -check -recursive`, `validate` | pass on all eleven configurations (unchanged from Phase 8)                                                                                                 |
 | image build steps, executed without Docker    | `npm ci`, `build:packages`, app builds, then the API booted against a real PostgreSQL and answered `/v1/health` with `{"status":"ok",...,"database":"up"}` |
 
-**On GitHub Actions:** the `ci` workflow runs on every push to `main`. The run
-record for this phase is linked from the pull request and commit that
-introduced it; the job list, timings and logs are the evidence, not a claim
-here.
+**On GitHub Actions:** run
+[48520264944](https://github.com/Ntumba9/restorepoint/actions/runs/48520264944)
+on commit `fcec69d` is green in every job: `secrets` 8s, `static` 37s, `unit`
+33s, `integration` 1m43s (all seven suites against PostgreSQL 19 with matching
+`pg_dump`/`pg_restore`), `dependencies` 21s, `terraform` 1m34s, `images (api)`
+1m36s and `images (worker)` both green. The api leg built the image in 53s, ran
+the container against a PostgreSQL service container and got a healthy answer
+from `/v1/health` in 5s, then passed the trivy critical gate in 13s.
+
+## What the first real runs found
+
+The pipeline did not pass on the first push, and the reasons are worth keeping:
+
+1. `${{ GITHUB_SHA }}` in a workflow `with:` block is not a valid expression
+   context, so the first run did not parse at all and no job ran.
+2. `gpg --dearmor` needs a terminal the runner does not have, which broke the
+   PostgreSQL client install; the armored key is now used directly through
+   `signed-by`.
+3. `aquasecurity/trivy-action@0.28.0` could not be resolved, so the scan runs
+   the trivy CLI installed from its own install script instead.
+4. The first image scan found five critical, fixable CVEs in Debian base
+   packages. Upgrading base packages in the images brought that to two.
+5. The remaining two were the `cross-spawn` bundled inside the node image's own
+   npm. Replacing npm cleared them, but `npm@latest` is now npm 12, which
+   requires Node 22 and failed the build with `EBADENGINE`; the images install
+   npm 11, the newest major that still supports Node 20.
+6. One `secrets` job failure was a GitHub API rate limit inside the gitleaks
+   action, not a finding; the re-run passed without any change.
+
+The gate is doing its job: it found real, fixable issues in the images on the
+first attempt, which is exactly what a scan that only ever passes does not.
 
 ## Decisions taken, with reasons
 
