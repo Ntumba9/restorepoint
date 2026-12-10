@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { pgSslEnv } from '@restorepoint/database';
+import { ManagedChild } from '../process/managed-child.js';
 
 export class PgDumpFailed extends Error {
   override name = 'PgDumpFailed';
@@ -62,10 +63,21 @@ export async function pgDumpMajorVersion(pgDumpBin: string): Promise<number> {
  * logged, never written to disk. Throws PgDumpFailed on a non-zero exit with
  * the tail of stderr (pg_dump never prints the password to stderr).
  */
+export interface StreamPgDumpOptions {
+  signal?: AbortSignal;
+  /**
+   * How long pg_dump gets between SIGTERM and SIGKILL when the dump is stopped.
+   * Passed in from configuration so an operator can tune it per environment.
+   */
+  killGraceMs?: number;
+  /** Called with pg_dump's pid, for logs and for tests that watch the process. */
+  onSpawn?: (pid: number) => void;
+}
+
 export async function* streamPgDump(
   pgDumpBin: string,
   target: PgDumpTarget,
-  options: { signal?: AbortSignal } = {},
+  options: StreamPgDumpOptions = {},
 ): AsyncIterable<Uint8Array> {
   const args = [
     '--format=custom',
@@ -75,53 +87,37 @@ export async function* streamPgDump(
     `--username=${target.username}`,
     `--dbname=${target.databaseName}`,
   ];
-  const child = spawn(pgDumpBin, args, {
+  // ManagedChild owns the process: its own process group, SIGTERM then SIGKILL
+  // on stop, and the exit is always awaited so the child is reaped.
+  const child = new ManagedChild({
+    command: pgDumpBin,
+    args,
     env: {
       ...process.env,
       PGPASSWORD: target.password,
       ...pgSslEnv(target.sslMode, target.caPath, target.address),
     },
-    stdio: ['ignore', 'pipe', 'pipe'],
-    // Own process group, so an abort can take the whole tree down. pg_dump is
-    // normally a single process, but a wrapper script is not, and killing the
-    // wrapper alone leaves the real dump running and the pipe open.
-    detached: true,
+    killGraceMs: options.killGraceMs ?? 5_000,
+    ...(options.onSpawn ? { onSpawn: options.onSpawn } : {}),
   });
 
   let stderrTail = '';
-  child.stderr.on('data', (chunk: Buffer) => {
+  child.stderr?.on('data', (chunk: Buffer) => {
     stderrTail = (stderrTail + chunk.toString('utf8')).slice(-2000);
-  });
-
-  let streamError: unknown;
-  child.on('error', (error) => {
-    streamError = error;
   });
 
   // A dump with no deadline can hold a worker and a half-written multipart
   // upload indefinitely. Aborting terminates the child and unblocks the
   // iteration immediately: waiting for the pipe to close would wait for the
   // child's own children too.
-  let killTimer: NodeJS.Timeout | undefined;
-  const killTree = (signal: NodeJS.Signals): void => {
-    if (child.pid === undefined) return;
-    try {
-      process.kill(-child.pid, signal);
-    } catch {
-      child.kill(signal);
-    }
-  };
-
   let rejectAbort: ((error: Error) => void) | undefined;
   const aborted = new Promise<never>((_, reject) => {
     rejectAbort = reject;
   });
   aborted.catch(() => undefined);
   const onAbort = (): void => {
-    killTree('SIGTERM');
-    killTimer = setTimeout(() => killTree('SIGKILL'), 5_000);
-    killTimer.unref?.();
-    child.stdout.destroy();
+    void child.stop();
+    (child.stdout as { destroy?: () => void } | null)?.destroy?.();
     rejectAbort?.(
       new PgDumpAborted(
         `deadline reached; stderr tail: ${stderrTail.trim().slice(-300) || 'none'}`,
@@ -134,24 +130,26 @@ export async function* streamPgDump(
     options.signal?.addEventListener('abort', onAbort, { once: true });
   }
 
-  const closed = once(child, 'close') as Promise<[number | null]>;
-  closed.catch(() => undefined);
-
   let iterationError: unknown;
-  const iterator = child.stdout[Symbol.asyncIterator]();
+  const stdout = child.stdout;
   try {
-    for (;;) {
-      const next = await Promise.race([iterator.next(), aborted]);
-      if (next.done === true) break;
-      yield next.value as Uint8Array;
+    if (stdout === null) {
+      // The spawn itself failed (a missing binary, for instance). The error is
+      // on the exit promise; surfacing it here keeps one error path.
+      await child.wait();
+    } else {
+      const iterator = stdout[Symbol.asyncIterator]();
+      for (;;) {
+        const next = await Promise.race([iterator.next(), aborted]);
+        if (next.done === true) break;
+        yield next.value as Uint8Array;
+      }
     }
   } catch (error) {
     iterationError = error;
   }
-  const [exitCode] = await Promise.race([closed, aborted]);
-  if (killTimer !== undefined) clearTimeout(killTimer);
+  const exit = await Promise.race([child.wait(), aborted]);
   options.signal?.removeEventListener('abort', onAbort);
-  if (streamError) throw streamError;
   if (iterationError) throw iterationError;
-  if (exitCode !== 0) throw new PgDumpFailed(exitCode, stderrTail.trim());
+  if (exit.code !== 0) throw new PgDumpFailed(exit.code, stderrTail.trim());
 }
