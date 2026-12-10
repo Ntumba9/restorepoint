@@ -1,12 +1,14 @@
 import {
   ChangeMessageVisibilityCommand,
   DeleteMessageCommand,
+  GetQueueAttributesCommand,
+  type QueueAttributeName,
   MessageAttributeValue,
   ReceiveMessageCommand,
   SendMessageCommand,
   SQSClient,
 } from '@aws-sdk/client-sqs';
-import type { JobQueue, QueueMessage } from '../index.js';
+import type { JobQueue, QueueAttributes, QueueMessage } from '../index.js';
 import type { AwsClientConfig } from '../artifact-store/s3.js';
 
 /**
@@ -69,6 +71,32 @@ export class SqsJobQueue<TPayload> implements JobQueue<TPayload> {
         ...(traceparent ? { traceparent } : {}),
       };
     });
+  }
+
+  async getAttributes(): Promise<QueueAttributes> {
+    const response = await this.client.send(
+      new GetQueueAttributesCommand({
+        QueueUrl: this.queueUrl,
+        AttributeNames: [
+          'ApproximateNumberOfMessages',
+          'ApproximateNumberOfMessagesNotVisible',
+          'ApproximateAgeOfOldestMessage',
+        ] as QueueAttributeName[],
+      }),
+    );
+    const attributes: Record<string, string | undefined> = response.Attributes ?? {};
+    const number = (name: string): number | undefined => {
+      const value = attributes[name];
+      return value === undefined ? undefined : Number(value);
+    };
+    const visible = number('ApproximateNumberOfMessages');
+    const inFlight = number('ApproximateNumberOfMessagesNotVisible');
+    const age = number('ApproximateAgeOfOldestMessage');
+    return {
+      ...(visible === undefined ? {} : { visibleMessages: visible }),
+      ...(inFlight === undefined ? {} : { inFlightMessages: inFlight }),
+      ...(age === undefined ? {} : { oldestMessageAgeSeconds: age }),
+    };
   }
 
   async changeVisibility(receiptHandle: string, delayMs: number): Promise<void> {

@@ -1,5 +1,8 @@
 import { loadEnv } from '@restorepoint/config';
+import type { JobQueue } from '@restorepoint/aws';
 import { createLogger, parseTraceparent } from '@restorepoint/observability';
+import { type HeartbeatQueue, startHeartbeat } from './signals/heartbeat.js';
+import { emitHealthSignals } from './signals/health.js';
 import { createPrismaClient } from '@restorepoint/database';
 import { buildAwsDrivers } from './aws.js';
 import { runBackupJob } from './backup/run-backup-job.js';
@@ -49,6 +52,40 @@ if (!env.WORKER_ROLE) {
 const prisma = createPrismaClient();
 const drivers = buildAwsDrivers(env);
 
+/**
+ * Leadership is reported as a field on the heartbeat, not as a dimension: which
+ * task leads changes during a deploy, and a dimension that changes turns one
+ * alarm into a series of them.
+ */
+const leaderState = { scheduler: false, retention: false };
+
+/** The queues each role consumes, under the fixed label the metric carries. */
+const heartbeatQueues: Record<string, HeartbeatQueue[]> = {
+  backup: [{ name: 'backup', queue: drivers.backupQueue as unknown as JobQueue<unknown> }],
+  verification: [
+    { name: 'verification', queue: drivers.verificationQueue as unknown as JobQueue<unknown> },
+  ],
+  restore: [{ name: 'restore', queue: drivers.restoreQueue as unknown as JobQueue<unknown> }],
+};
+
+/**
+ * The heartbeat starts before the loops and keeps ticking until shutdown. Its
+ * absence is the alarm: a worker that dies, wedges or loses its database stops
+ * emitting, and that is the only signal that catches a silent stop.
+ */
+const stopHeartbeat = startHeartbeat(
+  {
+    log: logger,
+    role: env.WORKER_ROLE,
+    queues: heartbeatQueues[env.WORKER_ROLE] ?? [],
+    intervalMs: env.WORKER_HEARTBEAT_INTERVAL_MS,
+    ...(env.WORKER_ROLE === 'backup'
+      ? { leading: () => leaderState.scheduler || leaderState.retention }
+      : {}),
+  },
+  () => stopping,
+);
+
 let stopping = false;
 let cancelDrain: (() => void) | undefined;
 
@@ -65,6 +102,7 @@ const beginShutdown = (signal: string): void => {
   }
   stopping = true;
   log('worker_stopping', { signal, drainTimeoutMs: env.WORKER_DRAIN_TIMEOUT_MS });
+  stopHeartbeat();
   cancelDrain = startDrainGuard({
     timeoutMs: env.WORKER_DRAIN_TIMEOUT_MS,
     onExpire: () => process.exit(1),
@@ -124,11 +162,13 @@ async function schedulerLoop(): Promise<void> {
           log('scheduler_leader_lost', {});
           leader = null;
           announced = null;
+          leaderState.scheduler = false;
         },
       });
       if (leader) {
         if (announced !== 'leader') log('scheduler_leader_acquired', {});
         announced = 'leader';
+        leaderState.scheduler = true;
       } else if (announced !== 'follower') {
         log('scheduler_follower', { pollIntervalMs: env.SCHEDULER_POLL_INTERVAL_MS });
         announced = 'follower';
@@ -169,11 +209,13 @@ async function retentionLoop(): Promise<void> {
           log('retention_leader_lost', {});
           leader = null;
           announced = null;
+          leaderState.retention = false;
         },
       });
       if (leader) {
         if (announced !== 'leader') log('retention_leader_acquired', {});
         announced = 'leader';
+        leaderState.retention = true;
       } else if (announced !== 'follower') {
         log('retention_follower', { pollIntervalMs: env.RETENTION_POLL_INTERVAL_MS });
         announced = 'follower';
@@ -199,6 +241,38 @@ async function retentionLoop(): Promise<void> {
     }
 
     await sleep(env.RETENTION_POLL_INTERVAL_MS);
+  }
+
+  await leader?.release();
+}
+
+/**
+ * Recovery-point age and restore-target signals. Leader-elected on the same
+ * pattern as the scheduler and the pruner: these numbers describe the platform,
+ * not the process, so one worker reporting them is enough.
+ */
+async function healthLoop(): Promise<void> {
+  let leader: LeaderLock | null = null;
+
+  while (!stopping) {
+    if (!leader) {
+      leader = await tryAcquireLeaderLock({
+        connectionString: env.DATABASE_URL,
+        name: 'restorepoint:health',
+        onLost: () => {
+          log('health_leader_lost', {});
+          leader = null;
+        },
+      });
+    }
+    if (leader) {
+      try {
+        await emitHealthSignals({ prisma, log: logger });
+      } catch (error) {
+        log('health_signals_error', { error: String(error) });
+      }
+    }
+    await sleep(env.HEALTH_SIGNAL_INTERVAL_MS);
   }
 
   await leader?.release();
@@ -240,7 +314,8 @@ async function backupLoops(): Promise<void> {
 
   const scheduler = env.SCHEDULER_ENABLED ? schedulerLoop() : Promise.resolve();
   const retention = env.RETENTION_ENABLED ? retentionLoop() : Promise.resolve();
-  await Promise.all([dispatcherLoop(), sweeper, poller, scheduler, retention]);
+  const health = healthLoop();
+  await Promise.all([dispatcherLoop(), sweeper, poller, scheduler, retention, health]);
 }
 
 async function verificationLoops(): Promise<void> {

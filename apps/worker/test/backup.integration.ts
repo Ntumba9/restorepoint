@@ -31,6 +31,8 @@ import {
 import { runBackupJob, type BackupWorkerDeps } from '../src/backup/run-backup-job.js';
 import { recoverStaleJobs } from '../src/backup/recovery.js';
 import { publishPendingOutboxEvents } from '../src/outbox/dispatcher.js';
+import { emitHealthSignals } from '../src/signals/health.js';
+import { createLogger } from '@restorepoint/observability';
 import type { BackupRequestedMessage, VerificationRequestedMessage } from '../src/aws.js';
 
 const ROOT = join(__dirname, '..', '..', '..');
@@ -616,6 +618,32 @@ async function main(): Promise<void> {
     where: { payload: { path: ['backupJobId'], equals: tracedJobId } },
   });
   await platformPrisma.backupJob.delete({ where: { id: tracedJobId } });
+
+  // --- The recovery-point signal counts only artifacts that still exist -----
+  // The suite has one verified artifact at this point, so the newest recovery
+  // point is minutes old. The check that matters is the shape: a number, from
+  // the database, with the expired artifacts excluded by the query.
+  const healthLines: string[] = [];
+  const healthLog = createLogger({
+    service: 'worker',
+    level: 'debug',
+    sink: (line) => healthLines.push(line),
+  });
+  await emitHealthSignals({ prisma, log: healthLog });
+  const recoveryMetric = healthLines
+    .map((line) => JSON.parse(line))
+    .find((line) => line.event === 'metric' && line.RecoveryPointMaxAgeSeconds !== undefined);
+  check('recovery-point age is reported', recoveryMetric !== undefined);
+  check(
+    'recovery-point age is a real number of seconds',
+    typeof recoveryMetric?.RecoveryPointMaxAgeSeconds === 'number' &&
+      recoveryMetric.RecoveryPointMaxAgeSeconds >= 0,
+    String(recoveryMetric?.RecoveryPointMaxAgeSeconds),
+  );
+  const rtoMetric = healthLines
+    .map((line) => JSON.parse(line))
+    .find((line) => line.event === 'metric' && line.RestoreRtoBreachCount !== undefined);
+  check('restore-target breaches are reported', rtoMetric?.RestoreRtoBreachCount === 0);
 
   console.log(
     failures === 0

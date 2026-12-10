@@ -119,6 +119,14 @@ const envSchema = z.object({
   LOG_FORMAT: z.enum(['json', 'pretty']).default('json'),
   // CloudWatch namespace the embedded metric format lines are published under.
   METRICS_NAMESPACE: z.string().min(1).default('RestorePoint'),
+  // How often a worker emits its heartbeat and its queue depth and age. The
+  // heartbeat alarm is set to miss three in a row before it fires, so this
+  // interval is the resolution of "is this worker alive" and of nothing else.
+  WORKER_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().positive().default(60_000),
+  // How often the recovery-point age and restore-target signals are recomputed.
+  // They are database queries, so this is deliberately slow: a minute-scale
+  // value would be load without being information.
+  HEALTH_SIGNAL_INTERVAL_MS: z.coerce.number().int().positive().default(900_000),
 });
 
 export type Env = z.infer<typeof envSchema>;
