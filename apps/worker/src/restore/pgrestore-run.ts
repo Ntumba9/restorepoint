@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { pgSslEnv } from '@restorepoint/database';
 import { RestoreError } from './failures.js';
 
 export interface RestoreConnection {
@@ -9,6 +10,8 @@ export interface RestoreConnection {
   password: string;
   databaseName: string;
   sslMode: string;
+  /** Path to a PEM bundle for verify-full; passed to libpq as PGSSLROOTCERT. */
+  caPath?: string;
 }
 
 export interface RestoreResult {
@@ -46,7 +49,11 @@ export async function restoreArchive(
     `--dbname=${connection.databaseName}`,
   ];
   const child = spawn(pgRestoreBin, args, {
-    env: { ...process.env, PGPASSWORD: connection.password, PGSSLMODE: connection.sslMode },
+    env: {
+      ...process.env,
+      PGPASSWORD: connection.password,
+      ...pgSslEnv(connection.sslMode, connection.caPath),
+    },
     stdio: ['pipe', 'ignore', 'pipe'],
   });
 

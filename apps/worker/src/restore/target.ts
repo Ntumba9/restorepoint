@@ -1,4 +1,5 @@
 import { Client } from 'pg';
+import { buildTargetSsl } from '@restorepoint/database';
 import { TargetUnavailable } from './failures.js';
 
 /** Connection details for the server that hosts restore targets. */
@@ -9,6 +10,8 @@ export interface TargetServer {
   password: string;
   sslMode: string;
   maintenanceDatabase: string;
+  /** PEM bundle for verify-full; unset means the system trust store. */
+  caPem?: string;
 }
 
 export interface RestoreTarget {
@@ -39,7 +42,7 @@ function clientFor(server: TargetServer, database: string): Client {
     user: server.username,
     password: server.password,
     database,
-    ssl: server.sslMode === 'disable' ? false : { rejectUnauthorized: false },
+    ssl: buildTargetSsl(server.sslMode, server.caPem),
     connectionTimeoutMillis: 15_000,
   });
 }

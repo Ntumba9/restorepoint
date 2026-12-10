@@ -5,7 +5,12 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { setInterval as setIntervalTimer, clearInterval as clearIntervalTimer } from 'node:timers';
 import type { Prisma, PrismaClient } from '@restorepoint/database';
-import { writeAuditEvent } from '@restorepoint/database';
+import {
+  assertTargetHostAllowed,
+  loadTargetCa,
+  TargetHostRejected,
+  writeAuditEvent,
+} from '@restorepoint/database';
 import type { Env } from '@restorepoint/config';
 import type { ArtifactStore, JobQueue, QueueMessage, SecretStore } from '@restorepoint/aws';
 import { listArchive } from '../verification/pgrestore.js';
@@ -15,6 +20,7 @@ import { PostgresTargetProvisioner, type RestoreTarget, type TargetServer } from
 import {
   ArtifactMissing,
   ArtifactNotVerified,
+  RestoreFailure,
   RestoreReadError,
   RestoreVerificationMismatch,
   SourceArtifactCorrupt,
@@ -33,12 +39,24 @@ export interface RestoreWorkerDeps {
 
 export type RestoreOutcome = 'not-claimed' | 'ready' | 'failed' | 'retry-scheduled';
 
-function startHeartbeat(deps: RestoreWorkerDeps, jobId: string): () => void {
+function startHeartbeat(
+  deps: RestoreWorkerDeps,
+  jobId: string,
+  message: QueueMessage<RestoreRequestedMessage>,
+): () => void {
+  // Extends the visibility timeout with each heartbeat so a restore that
+  // outlives the queue's timeout is not redelivered to a second worker.
+  const extendMs = Math.max(60_000, deps.env.BACKUP_HEARTBEAT_INTERVAL_MS * 3);
   const timer = setIntervalTimer(() => {
     deps.prisma.restoreJob
       .update({ where: { id: jobId }, data: { heartbeatAt: new Date() } })
       .catch((error: unknown) =>
         deps.log('restore_heartbeat_failed', { jobId, error: String(error) }),
+      );
+    deps.restoreQueue
+      .changeVisibility?.(message.receiptHandle, extendMs)
+      .catch((error: unknown) =>
+        deps.log('restore_visibility_extend_failed', { jobId, error: String(error) }),
       );
   }, deps.env.BACKUP_HEARTBEAT_INTERVAL_MS);
   timer.unref?.();
@@ -128,7 +146,7 @@ export async function runRestore(
     return 'not-claimed';
   }
 
-  const stopHeartbeat = startHeartbeat(deps, jobId);
+  const stopHeartbeat = startHeartbeat(deps, jobId, message);
   const tempDir = mkdtempSync(join(tmpdir(), 'rp-restore-'));
   const dumpPath = join(tempDir, 'artifact.dump');
   let provisioner: PostgresTargetProvisioner | null = null;
@@ -177,7 +195,20 @@ export async function runRestore(
       password: targetPassword,
       sslMode: instance.sslMode,
       maintenanceDatabase: deps.env.RESTORE_TARGET_MAINTENANCE_DB,
+      caPem: loadTargetCa(deps.env.TARGET_CA_PEM_PATH),
     };
+    // Same host policy as the API: a row that predates the policy is still
+    // refused here, and a refusal is permanent rather than retried.
+    try {
+      await assertTargetHostAllowed(server.host, {
+        allowPrivate: deps.env.ALLOW_PRIVATE_DATABASE_HOSTS,
+      });
+    } catch (error) {
+      if (error instanceof TargetHostRejected) {
+        throw new RestoreFailure('TARGET_UNAVAILABLE', error.message, false);
+      }
+      throw error;
+    }
     provisioner = new PostgresTargetProvisioner(server);
 
     target = await provisioner.provision(jobId, deps.env.RESTORE_TARGET_PREFIX);
@@ -230,6 +261,7 @@ export async function runRestore(
         password: server.password,
         databaseName: target.databaseName,
         sslMode: server.sslMode,
+        caPath: deps.env.TARGET_CA_PEM_PATH,
       },
       createReadStream(dumpPath),
     );

@@ -35,6 +35,10 @@ const envSchema = z.object({
   DB_CREDENTIALS_SECRET_PREFIX: z.string().default('restorepoint/db-credentials/'),
 
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
+  // Authentication rate limit: attempts per client (and per account) inside
+  // the window. In-memory per API task, so the aggregate is max x task count.
+  AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
+  AUTH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
 
   WORKER_ROLE: z.enum(['backup', 'verification', 'restore']).optional(),
 
@@ -47,6 +51,18 @@ const envSchema = z.object({
   // pg_restore binary used by the verification worker for `--list` structure
   // checks. Must match the source server's major version, like pg_dump.
   PG_RESTORE_BIN: z.string().default('pg_restore'),
+  // Optional PEM bundle used to verify customer database certificates when an
+  // instance is registered with sslMode=verify-full. Unset means the system
+  // trust store is used; a path that cannot be read fails the process at the
+  // point of use rather than silently downgrading verification.
+  TARGET_CA_PEM_PATH: z.string().optional(),
+  // Registered database hosts may not resolve to loopback, link-local, cloud
+  // metadata or (by default) private addresses. Set to true only in a
+  // deployment that peers into a customer network on purpose.
+  ALLOW_PRIVATE_DATABASE_HOSTS: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((value) => value === 'true'),
   // A verification that keeps failing to read the artifact is retried this
   // many times before the job is failed.
   VERIFICATION_MAX_ATTEMPTS: z.coerce.number().int().positive().default(3),

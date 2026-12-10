@@ -153,6 +153,8 @@ async function main(): Promise<void> {
     JWT_SECRET: 'integration-test-secret-integration-test-secret',
     DATABASE_URL: workerUrl,
     AWS_DRIVER: 'fake',
+    // The source database in this suite is the embedded server on localhost.
+    ALLOW_PRIVATE_DATABASE_HOSTS: 'true',
     PG_DUMP_BIN,
     PG_RESTORE_BIN,
     RESTORE_TARGET_PREFIX: TARGET_PREFIX,

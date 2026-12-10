@@ -1,7 +1,21 @@
-import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { Client } from 'pg';
 import { loadEnv } from '@restorepoint/config';
-import { Prisma, withOrganisationContext, writeAuditEvent } from '@restorepoint/database';
+import {
+  assertTargetHostAllowed,
+  buildTargetSsl,
+  loadTargetCa,
+  Prisma,
+  TargetHostRejected,
+  withOrganisationContext,
+  writeAuditEvent,
+} from '@restorepoint/database';
 import { SessionUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { AWS_DRIVERS } from '../aws/aws.module';
@@ -26,6 +40,7 @@ export async function checkConnection(target: {
   username: string;
   password: string;
   sslMode: string;
+  caPem?: string;
 }): Promise<ConnectionCheckResult> {
   const client = new Client({
     host: target.host,
@@ -33,7 +48,7 @@ export async function checkConnection(target: {
     user: target.username,
     password: target.password,
     database: target.databaseName,
-    ssl: target.sslMode === 'disable' ? false : { rejectUnauthorized: false },
+    ssl: buildTargetSsl(target.sslMode, target.caPem),
     connectionTimeoutMillis: 10_000,
   });
   try {
@@ -57,8 +72,28 @@ export class DatabaseInstancesService {
     @Inject(AWS_DRIVERS) private readonly aws: AwsDrivers,
   ) {}
 
+  /**
+   * Applies the registered-host policy: no loopback, link-local, metadata or
+   * private addresses unless the deployment opts in. Runs before the
+   * connection check so a refused host is never dialled.
+   */
+  private async assertHostAllowed(host: string): Promise<void> {
+    try {
+      await assertTargetHostAllowed(host, {
+        allowPrivate: this.env.ALLOW_PRIVATE_DATABASE_HOSTS,
+      });
+    } catch (error) {
+      if (error instanceof TargetHostRejected) throw new BadRequestException(error.message);
+      throw error;
+    }
+  }
+
   async register(user: SessionUser, dto: RegisterDatabaseInstanceDto) {
-    const check = await checkConnection(dto);
+    await this.assertHostAllowed(dto.host);
+    const check = await checkConnection({
+      ...dto,
+      caPem: loadTargetCa(this.env.TARGET_CA_PEM_PATH),
+    });
     const secretName = `${this.env.DB_CREDENTIALS_SECRET_PREFIX}${user.organisationId}/${dto.name}`;
     // Credentials go to the secret store first; if the database write below
     // fails, the orphaned secret is deleted again so nothing half-registers.
@@ -134,7 +169,12 @@ export class DatabaseInstancesService {
       const password = await this.aws.secretStore.getDatabaseCredentials(
         instance.credentialSecretRef,
       );
-      const check = await checkConnection({ ...instance, password });
+      await this.assertHostAllowed(instance.host);
+      const check = await checkConnection({
+        ...instance,
+        password,
+        caPem: loadTargetCa(this.env.TARGET_CA_PEM_PATH),
+      });
       const updated = await tx.databaseInstance.update({
         where: { id: instance.id },
         data: {

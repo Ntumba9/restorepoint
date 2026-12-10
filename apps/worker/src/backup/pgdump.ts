@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { pgSslEnv } from '@restorepoint/database';
 
 export class PgDumpFailed extends Error {
   override name = 'PgDumpFailed';
@@ -22,6 +23,8 @@ export interface PgDumpTarget {
   password: string;
   databaseName: string;
   sslMode: string;
+  /** Path to a PEM bundle for verify-full; passed to libpq as PGSSLROOTCERT. */
+  caPath?: string;
 }
 
 /**
@@ -58,7 +61,11 @@ export async function* streamPgDump(
     `--dbname=${target.databaseName}`,
   ];
   const child = spawn(pgDumpBin, args, {
-    env: { ...process.env, PGPASSWORD: target.password, PGSSLMODE: target.sslMode },
+    env: {
+      ...process.env,
+      PGPASSWORD: target.password,
+      ...pgSslEnv(target.sslMode, target.caPath),
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 

@@ -1,7 +1,12 @@
 import { setInterval as setIntervalTimer, clearInterval as clearIntervalTimer } from 'node:timers';
 import { Client } from 'pg';
 import type { PrismaClient, Prisma } from '@restorepoint/database';
-import { writeAuditEvent } from '@restorepoint/database';
+import {
+  assertTargetHostAllowed,
+  buildTargetSsl,
+  loadTargetCa,
+  writeAuditEvent,
+} from '@restorepoint/database';
 import type { Env } from '@restorepoint/config';
 import {
   buildArtifactKey,
@@ -50,6 +55,9 @@ export async function preflight(
     credentialSecretRef: string;
   },
 ): Promise<PreflightResult> {
+  await assertTargetHostAllowed(instance.host, {
+    allowPrivate: deps.env.ALLOW_PRIVATE_DATABASE_HOSTS,
+  });
   const password = await deps.secretStore.getDatabaseCredentials(instance.credentialSecretRef);
   const client = new Client({
     host: instance.host,
@@ -57,7 +65,7 @@ export async function preflight(
     user: instance.username,
     password,
     database: instance.databaseName,
-    ssl: instance.sslMode === 'disable' ? false : { rejectUnauthorized: false },
+    ssl: buildTargetSsl(instance.sslMode, loadTargetCa(deps.env.TARGET_CA_PEM_PATH)),
     connectionTimeoutMillis: 10_000,
   });
   try {
@@ -85,11 +93,24 @@ export async function preflight(
   }
 }
 
-function startHeartbeat(deps: BackupWorkerDeps, jobId: string): () => void {
+function startHeartbeat(
+  deps: BackupWorkerDeps,
+  jobId: string,
+  message: QueueMessage<BackupRequestedMessage>,
+): () => void {
+  // Each tick pushes the message's visibility timeout out again. Without this
+  // a dump that runs longer than the queue's visibility timeout is redelivered
+  // and a second worker starts the same job while the first is still writing.
+  const extendMs = Math.max(60_000, deps.env.BACKUP_HEARTBEAT_INTERVAL_MS * 3);
   const timer = setIntervalTimer(() => {
     deps.prisma.backupJob
       .update({ where: { id: jobId }, data: { heartbeatAt: new Date() } })
       .catch((error: unknown) => deps.log('heartbeat_failed', { jobId, error: String(error) }));
+    deps.backupQueue
+      .changeVisibility?.(message.receiptHandle, extendMs)
+      .catch((error: unknown) =>
+        deps.log('visibility_extend_failed', { jobId, error: String(error) }),
+      );
   }, deps.env.BACKUP_HEARTBEAT_INTERVAL_MS);
   timer.unref?.();
   return () => clearIntervalTimer(timer);
@@ -169,7 +190,7 @@ export async function runBackupJob(
     return 'not-claimed';
   }
 
-  const stopHeartbeat = startHeartbeat(deps, jobId);
+  const stopHeartbeat = startHeartbeat(deps, jobId, message);
   try {
     const job = await deps.prisma.backupJob.findUniqueOrThrow({
       where: { id: jobId },
@@ -207,6 +228,7 @@ export async function runBackupJob(
         password: await deps.secretStore.getDatabaseCredentials(instance.credentialSecretRef),
         databaseName: instance.databaseName,
         sslMode: instance.sslMode,
+        caPath: deps.env.TARGET_CA_PEM_PATH,
       }),
     });
 
