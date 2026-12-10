@@ -127,6 +127,33 @@ pass because recovery drives visibility explicitly.
 still holds the message until the extension expires. The stale-job sweeper covers
 the metadata side.
 
+## 6. A backup job has a deadline, and shutdown has one too
+
+**Found:** nothing bounded a dump. A wedged pg_dump held a worker and a
+half-written multipart upload indefinitely, and shutdown had no ceiling either,
+so a rolling deploy could wait on that same job until the orchestrator killed
+the task.
+
+**Changed:** `BACKUP_JOB_TIMEOUT_MINUTES` (default 240) puts a deadline on the
+dump and its upload. Reaching it aborts the stream, terminates the child's
+process group (SIGTERM, then SIGKILL after five seconds), and fails the job
+permanently with `DUMP_ERROR` and a detail that says the deadline was reached.
+Retrying would not make the dump faster, so it is not retried.
+`WORKER_DRAIN_TIMEOUT_MS` (default 60 seconds) bounds the shutdown wait: the
+in-flight job is still awaited, but past the deadline the worker logs
+`worker_drain_timeout` and exits instead of hanging.
+
+**Proved by:** `apps/worker/test/unit/backup-deadline.unit.test.ts`. It runs a
+stand-in binary that sleeps for 30 seconds, aborts after 100 ms, and asserts the
+dump ends within five seconds with `PgDumpAborted`; it also checks that an
+already-aborted signal never lets the dump run, that the failure is classified
+permanent, and that the drain guard fires exactly once and stops when cancelled.
+
+**Still open:** the deadline is per job, not per byte, so a database large enough
+to need more than four hours needs the variable raised. A streaming progress
+signal (bytes dumped so far) would allow a stall detector rather than a wall
+clock, and that needs the dump to report progress, which pg_dump does not do.
+
 ## 6. Documentation corrected
 
 - `README.md` no longer lists automated backup schedules as a capability. The
@@ -150,7 +177,7 @@ the metadata side.
 
 ## Verification run for this branch
 
-- `npm run test:unit`: 47 assertions, all pass, including the three new files.
+- `npm run test:unit`: 52 assertions, all pass, including the four new files.
 - `npm run test:integration`: rls, auth (with the new 429 checks), instances,
   backup (with the new outbox failure checks), verification, restore,
   restores-api. The dump-dependent sections of the backup, verification and

@@ -191,6 +191,18 @@ export async function runBackupJob(
   }
 
   const stopHeartbeat = startHeartbeat(deps, jobId, message);
+  // Hard deadline for the dump and its upload. Without one a wedged pg_dump
+  // holds the worker until the queue redelivers the job, and the artifact
+  // upload is left half-written.
+  const dumpAbort = new AbortController();
+  const dumpDeadline = setTimeout(() => {
+    deps.log('dump_deadline_reached', {
+      jobId,
+      minutes: deps.env.BACKUP_JOB_TIMEOUT_MINUTES,
+    });
+    dumpAbort.abort();
+  }, deps.env.BACKUP_JOB_TIMEOUT_MINUTES * 60_000);
+  dumpDeadline.unref?.();
   try {
     const job = await deps.prisma.backupJob.findUniqueOrThrow({
       where: { id: jobId },
@@ -221,16 +233,21 @@ export async function runBackupJob(
       organisationId: job.organisationId,
       kmsKeyArn: deps.env.AWS_DRIVER === 'aws' ? kmsKeyArn : undefined,
       encryptionContext: { organisation_id: job.organisationId },
-      body: streamPgDump(deps.env.PG_DUMP_BIN, {
-        host: instance.host,
-        port: instance.port,
-        username: instance.username,
-        password: await deps.secretStore.getDatabaseCredentials(instance.credentialSecretRef),
-        databaseName: instance.databaseName,
-        sslMode: instance.sslMode,
-        caPath: deps.env.TARGET_CA_PEM_PATH,
-      }),
+      body: streamPgDump(
+        deps.env.PG_DUMP_BIN,
+        {
+          host: instance.host,
+          port: instance.port,
+          username: instance.username,
+          password: await deps.secretStore.getDatabaseCredentials(instance.credentialSecretRef),
+          databaseName: instance.databaseName,
+          sslMode: instance.sslMode,
+          caPath: deps.env.TARGET_CA_PEM_PATH,
+        },
+        { signal: dumpAbort.signal },
+      ),
     });
+    clearTimeout(dumpDeadline);
 
     // Stop the heartbeat before the handoff. The commit below clears the lease
     // so verification can claim the job; a tick landing after that clear would
@@ -296,6 +313,7 @@ export async function runBackupJob(
     deps.log('backup_completed', { jobId, sizeBytes: upload.sizeBytes, sha256: upload.sha256 });
     return 'completed';
   } catch (error) {
+    clearTimeout(dumpDeadline);
     // Stop the heartbeat before the message is handed back: a tick landing
     // after the retry backoff would push the visibility timeout out to the
     // heartbeat extension and delay the retry far past its schedule.

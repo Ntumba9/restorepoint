@@ -7,6 +7,7 @@ import { publishPendingOutboxEvents } from './outbox/dispatcher.js';
 import { runVerification } from './verification/run-verification.js';
 import { runRestore } from './restore/run-restore-job.js';
 import { recoverStaleRestores } from './restore/recovery.js';
+import { startDrainGuard } from './lifecycle.js';
 
 /**
  * Worker process. One role per process, chosen with WORKER_ROLE:
@@ -31,8 +32,29 @@ const prisma = createPrismaClient();
 const drivers = buildAwsDrivers(env);
 
 let stopping = false;
-process.on('SIGINT', () => (stopping = true));
-process.on('SIGTERM', () => (stopping = true));
+let cancelDrain: (() => void) | undefined;
+
+/**
+ * SIGTERM stops the loops from receiving new messages. The job already in hand
+ * is awaited, so a deploy cannot leave a half-written artifact, but the wait is
+ * bounded: past WORKER_DRAIN_TIMEOUT_MS the process exits rather than letting
+ * the orchestrator kill it later.
+ */
+const beginShutdown = (signal: string): void => {
+  if (stopping) {
+    log('worker_shutdown_repeated', { signal });
+    return;
+  }
+  stopping = true;
+  log('worker_stopping', { signal, drainTimeoutMs: env.WORKER_DRAIN_TIMEOUT_MS });
+  cancelDrain = startDrainGuard({
+    timeoutMs: env.WORKER_DRAIN_TIMEOUT_MS,
+    onExpire: () => process.exit(1),
+    log,
+  });
+};
+process.on('SIGINT', () => beginShutdown('SIGINT'));
+process.on('SIGTERM', () => beginShutdown('SIGTERM'));
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -162,6 +184,8 @@ async function main(): Promise<void> {
   } else {
     await restoreLoops();
   }
+  cancelDrain?.();
+  log('worker_drained', {});
   await prisma.$disconnect();
 }
 

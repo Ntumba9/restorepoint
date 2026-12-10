@@ -48,6 +48,10 @@ export function classifyFailure(error: unknown): ClassifiedFailure {
   if (name === 'PgDumpVersionMismatch') {
     return { category: 'PG_DUMP_VERSION_MISMATCH', retryable: false, detail: message };
   }
+  // A dump stopped at its deadline will not finish any faster on a retry.
+  if (name === 'PgDumpAborted') {
+    return { category: 'DUMP_ERROR', retryable: false, detail: message };
+  }
   if (name === 'PgDumpFailed') {
     return { category: 'DUMP_ERROR', retryable: false, detail: message };
   }

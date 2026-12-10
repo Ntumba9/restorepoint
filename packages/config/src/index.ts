@@ -86,6 +86,12 @@ const envSchema = z.object({
   // BACKUP_STALE_AFTER_MS is treated as crashed and re-driven.
   BACKUP_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().positive().default(30_000),
   BACKUP_STALE_AFTER_MS: z.coerce.number().int().positive().default(90_000),
+  // Hard ceiling on a single backup job. A dump that reaches it is stopped and
+  // the job fails permanently instead of holding a worker forever.
+  BACKUP_JOB_TIMEOUT_MINUTES: z.coerce.number().int().positive().default(240),
+  // How long a worker waits for its in-flight job after SIGTERM before it
+  // exits anyway, so a rolling deploy cannot hang on a wedged job.
+  WORKER_DRAIN_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
   // Retry backoff: base * 2^(attempt-1), capped at 15 minutes, per
   // docs/backup-lifecycle.md.
   BACKUP_RETRY_BASE_MS: z.coerce.number().int().positive().default(30_000),
