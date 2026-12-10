@@ -19,6 +19,7 @@ import {
 import { retentionHorizonMs } from '../retention/selection.js';
 import { classifyFailure, retryBackoffMs, type FailureCategory } from './failures.js';
 import { pgDumpMajorVersion, streamPgDump } from './pgdump.js';
+import { tripAfterFirstChunk, type FaultInjector } from '../faults.js';
 import type { BackupRequestedMessage } from '../aws.js';
 
 export interface BackupWorkerDeps {
@@ -29,6 +30,12 @@ export interface BackupWorkerDeps {
   backupQueue: JobQueue<BackupRequestedMessage>;
   env: Env;
   log: (event: string, fields: Record<string, unknown>) => void;
+  /**
+   * Optional failure injection. Absent in production: the worker built by
+   * main.ts never supplies one, and every checkpoint below then costs a map
+   * lookup and returns.
+   */
+  faults?: FaultInjector;
 }
 
 export interface PreflightResult {
@@ -218,7 +225,9 @@ export async function runBackupJob(
     });
     const instance = job.databaseInstance;
 
+    await deps.faults?.trip('source.connect', { jobId });
     const pre = await preflight(deps, instance);
+    await deps.faults?.trip('job.transition', { jobId, to: 'UPLOADING' });
     await deps.prisma.$transaction(async (tx) => {
       await tx.backupJob.update({ where: { id: jobId }, data: { status: 'UPLOADING' } });
       await tx.databaseInstance.update({
@@ -236,24 +245,35 @@ export async function runBackupJob(
     // the encryption context so grants cannot decrypt cross-org objects.
     const kmsKeyArn = await deps.keyManager.ensureOrgDataKey(job.organisationId);
     deps.log('dump_started', { jobId, key, sizeEstimateBytes: pre.sizeEstimateBytes });
+    await deps.faults?.trip('s3.upload', { jobId, key });
+    await deps.faults?.trip('dump.exec', { jobId, key });
     const upload = await deps.artifactStore.uploadStream({
       key,
       organisationId: job.organisationId,
       kmsKeyArn: deps.env.AWS_DRIVER === 'aws' ? kmsKeyArn : undefined,
       encryptionContext: { organisation_id: job.organisationId },
-      body: streamPgDump(
-        deps.env.PG_DUMP_BIN,
-        {
-          host: instance.host,
-          port: instance.port,
-          username: instance.username,
-          password: await deps.secretStore.getDatabaseCredentials(instance.credentialSecretRef),
-          databaseName: instance.databaseName,
-          sslMode: instance.sslMode,
-          caPath: deps.env.TARGET_CA_PEM_PATH,
-          address: pre.address,
-        },
-        { signal: dumpAbort.signal },
+      body: tripAfterFirstChunk(
+        streamPgDump(
+          deps.env.PG_DUMP_BIN,
+          {
+            host: instance.host,
+            port: instance.port,
+            username: instance.username,
+            password: await deps.secretStore.getDatabaseCredentials(instance.credentialSecretRef),
+            databaseName: instance.databaseName,
+            sslMode: instance.sslMode,
+            caPath: deps.env.TARGET_CA_PEM_PATH,
+            address: pre.address,
+          },
+          {
+            signal: dumpAbort.signal,
+            killGraceMs: deps.env.BACKUP_CHILD_KILL_GRACE_MS,
+            onSpawn: (pid) => deps.log('dump_spawned', { jobId, pid }),
+          },
+        ),
+        deps.faults,
+        'dump.stream',
+        { jobId },
       ),
     });
     clearTimeout(dumpDeadline);
@@ -267,6 +287,7 @@ export async function runBackupJob(
     // Artifact commit: artifact row, job status, audit row and the
     // verification request land in one transaction, so a crash here can only
     // ever re-drive the whole job (idempotency key), never half-commit it.
+    await deps.faults?.trip('artifact.commit', { jobId, key, sizeBytes: upload.sizeBytes });
     await deps.prisma.$transaction(async (tx) => {
       // expires_at is the upper bound the restore API enforces: an artifact is
       // never restorable past it. Retention can retire the artifact earlier than
@@ -313,6 +334,7 @@ export async function runBackupJob(
           heartbeatAt: null,
         },
       });
+      await deps.faults?.trip('verification.dispatch', { jobId });
       await tx.outboxEvent.create({
         data: {
           organisationId: job.organisationId,
@@ -334,6 +356,7 @@ export async function runBackupJob(
       });
     });
 
+    await deps.faults?.trip('queue.ack', { jobId, key });
     await deps.backupQueue.delete(message.receiptHandle);
     deps.log('backup_completed', { jobId, sizeBytes: upload.sizeBytes, sha256: upload.sha256 });
     return 'completed';
