@@ -22,7 +22,7 @@
     "localstack:init": "bash scripts/dev/localstack-init.sh",
     "seed": "bash scripts/dev/seed.sh",
     "test:unit": "node --import tsx --test packages/*/test/*.unit.test.ts apps/*/test/unit/*.unit.test.ts",
-    "test:integration": "npm run test:integration:migrations && npm run test:integration:rls && npm run test:integration:auth && npm run test:integration:schedules && npm run test:integration:instances && npm run test:integration:scheduler && npm run test:integration:backup && npm run test:integration:verification && npm run test:integration:restore && npm run test:integration:restores-api && npm run test:integration:retention && npm run test:integration:openapi",
+    "test:integration": "npm run test:integration:migrations && npm run test:integration:rls && npm run test:integration:auth && npm run test:integration:schedules && npm run test:integration:instances && npm run test:integration:scheduler && npm run test:integration:backup && npm run test:integration:verification && npm run test:integration:restore && npm run test:integration:restores-api && npm run test:integration:retention && npm run test:integration:openapi && npm run test:integration:dashboard",
     "test:integration:rls": "tsx packages/database/test/rls.integration.ts",
     "test:integration:auth": "npm run build && tsx apps/api/test/auth.integration.ts",
     "test:integration:instances": "npm run build && tsx apps/api/test/instances.integration.ts",
@@ -35,7 +35,9 @@
     "test:integration:scheduler": "npm run build:packages && tsx apps/worker/test/scheduler.integration.ts",
     "test:integration:retention": "npm run build:packages && tsx apps/worker/test/retention.integration.ts",
     "openapi:generate": "npm run build && node apps/api/dist/openapi/generate.js",
-    "test:integration:openapi": "npm run build && tsx apps/api/test/openapi.integration.ts"
+    "test:integration:openapi": "npm run build && tsx apps/api/test/openapi.integration.ts",
+    "build:web": "npm run build --workspace apps/web",
+    "test:integration:dashboard": "npm run build && npm run build:web && tsx apps/web/test/dashboard.integration.ts"
   },
   "devDependencies": {
     "@types/node": "^20.14.0",
