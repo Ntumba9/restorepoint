@@ -5,6 +5,7 @@ interface FakeMessage<TPayload> {
   receiptHandle: string;
   payload: TPayload;
   idempotencyKey: string;
+  traceparent?: string;
   receiveCount: number;
   visibleAt: number;
   deleted: boolean;
@@ -21,13 +22,14 @@ export class FakeJobQueue<TPayload> implements JobQueue<TPayload> {
 
   constructor(private readonly visibilityTimeoutMs = 30_000) {}
 
-  async send(payload: TPayload, idempotencyKey: string): Promise<void> {
+  async send(payload: TPayload, idempotencyKey: string, traceparent?: string): Promise<void> {
     const inFlight = this.messages.some((m) => !m.deleted && m.idempotencyKey === idempotencyKey);
     if (inFlight) return;
     this.messages.push({
       receiptHandle: randomUUID(),
       payload,
       idempotencyKey,
+      ...(traceparent ? { traceparent } : {}),
       receiveCount: 0,
       visibleAt: Date.now(),
       deleted: false,
@@ -47,6 +49,7 @@ export class FakeJobQueue<TPayload> implements JobQueue<TPayload> {
       receiptHandle: m.receiptHandle,
       payload: m.payload,
       approximateReceiveCount: m.receiveCount,
+      ...(m.traceparent ? { traceparent: m.traceparent } : {}),
     }));
   }
 

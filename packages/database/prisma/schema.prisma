@@ -355,6 +355,7 @@ model OutboxEvent {
   publishedAt    DateTime?    @map("published_at") // null until the dispatcher has sent it to SQS
   claimedAt      DateTime?    @map("claimed_at") // lease held by the dispatcher publishing it
   attempts       Int          @default(0) // dispatch attempts, for spotting a row that keeps failing
+  traceparent    String? // W3C trace context of the request that created the row
   createdAt      DateTime     @default(now()) @map("created_at")
   organisation   Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
 

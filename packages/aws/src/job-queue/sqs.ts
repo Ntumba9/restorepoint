@@ -31,10 +31,13 @@ export class SqsJobQueue<TPayload> implements JobQueue<TPayload> {
     });
   }
 
-  async send(payload: TPayload, idempotencyKey: string): Promise<void> {
+  async send(payload: TPayload, idempotencyKey: string, traceparent?: string): Promise<void> {
     const attributes: Record<string, MessageAttributeValue> = {
       idempotency_key: { DataType: 'String', StringValue: idempotencyKey },
     };
+    if (traceparent) {
+      attributes.traceparent = { DataType: 'String', StringValue: traceparent };
+    }
     await this.client.send(
       new SendMessageCommand({
         QueueUrl: this.queueUrl,
@@ -54,13 +57,18 @@ export class SqsJobQueue<TPayload> implements JobQueue<TPayload> {
         MaxNumberOfMessages: Math.min(maxMessages, 10),
         WaitTimeSeconds: waitSeconds,
         MessageSystemAttributeNames: ['ApproximateReceiveCount'],
+        MessageAttributeNames: ['traceparent'],
       }),
     );
-    return (response.Messages ?? []).map((message) => ({
-      receiptHandle: message.ReceiptHandle ?? '',
-      payload: JSON.parse(message.Body ?? 'null') as TPayload,
-      approximateReceiveCount: Number(message.Attributes?.ApproximateReceiveCount ?? '1'),
-    }));
+    return (response.Messages ?? []).map((message) => {
+      const traceparent = message.MessageAttributes?.traceparent?.StringValue;
+      return {
+        receiptHandle: message.ReceiptHandle ?? '',
+        payload: JSON.parse(message.Body ?? 'null') as TPayload,
+        approximateReceiveCount: Number(message.Attributes?.ApproximateReceiveCount ?? '1'),
+        ...(traceparent ? { traceparent } : {}),
+      };
+    });
   }
 
   async changeVisibility(receiptHandle: string, delayMs: number): Promise<void> {

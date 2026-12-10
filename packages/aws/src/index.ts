@@ -57,7 +57,12 @@ export interface ArtifactStore {
 }
 
 export interface JobQueue<TPayload> {
-  send(payload: TPayload, idempotencyKey: string): Promise<void>;
+  /**
+   * traceparent is the W3C trace context of the request that caused this work.
+   * It travels as a message attribute, so the consumer logs its lines under the
+   * same trace as the API request that queued them.
+   */
+  send(payload: TPayload, idempotencyKey: string, traceparent?: string): Promise<void>;
   receive(maxMessages: number, waitSeconds: number): Promise<QueueMessage<TPayload>[]>;
   delete(receiptHandle: string): Promise<void>;
   /** Puts an in-flight message back to invisible for delayMs (retry backoff). */
@@ -68,6 +73,8 @@ export interface QueueMessage<TPayload> {
   receiptHandle: string;
   payload: TPayload;
   approximateReceiveCount: number;
+  /** Trace context the producer attached, when it had one. */
+  traceparent?: string;
 }
 
 export interface SecretStore {

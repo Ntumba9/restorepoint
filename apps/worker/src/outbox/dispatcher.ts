@@ -64,7 +64,13 @@ export async function publishPendingOutboxEvents(
     if (claim.count === 0) continue; // another dispatcher holds the lease
 
     try {
-      await publishEvent(deps, event.id, event.eventType, event.payload);
+      await publishEvent(
+        deps,
+        event.id,
+        event.eventType,
+        event.payload,
+        event.traceparent ?? undefined,
+      );
     } catch (error) {
       // Release the lease so the next poll retries immediately, and rethrow so
       // a persistent failure is visible rather than a silent spin.
@@ -93,15 +99,21 @@ async function publishEvent(
   eventId: string,
   eventType: string,
   payload: unknown,
+  traceparent: string | undefined,
 ): Promise<void> {
   if (eventType === 'BACKUP_REQUESTED') {
-    await deps.backupQueue.send(payload as unknown as BackupRequestedMessage, `backup:${eventId}`);
+    await deps.backupQueue.send(
+      payload as unknown as BackupRequestedMessage,
+      `backup:${eventId}`,
+      traceparent,
+    );
     return;
   }
   if (eventType === 'VERIFICATION_REQUESTED') {
     await deps.verificationQueue.send(
       payload as unknown as VerificationRequestedMessage,
       `verification:${eventId}`,
+      traceparent,
     );
     return;
   }
@@ -109,6 +121,7 @@ async function publishEvent(
     await deps.restoreQueue.send(
       payload as unknown as RestoreRequestedMessage,
       `restore:${eventId}`,
+      traceparent,
     );
     return;
   }

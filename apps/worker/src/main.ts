@@ -1,5 +1,5 @@
 import { loadEnv } from '@restorepoint/config';
-import { createLogger } from '@restorepoint/observability';
+import { createLogger, parseTraceparent } from '@restorepoint/observability';
 import { createPrismaClient } from '@restorepoint/database';
 import { buildAwsDrivers } from './aws.js';
 import { runBackupJob } from './backup/run-backup-job.js';
@@ -75,6 +75,25 @@ process.on('SIGINT', () => beginShutdown('SIGINT'));
 process.on('SIGTERM', () => beginShutdown('SIGTERM'));
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+type JobLog = (event: string, fields: Record<string, unknown>) => void;
+
+/**
+ * The job's logger, bound to the trace of the request that queued it. A line
+ * from this worker and the API line that caused it then share one trace id, so
+ * an incident is one log search rather than four. A message without a trace, or
+ * with a malformed one, keeps the plain logger: a made-up id would join
+ * unrelated work.
+ */
+function withMessageTrace<T extends { log: JobLog }>(
+  deps: T,
+  message: { traceparent?: string },
+): T {
+  const trace = parseTraceparent(message.traceparent);
+  if (!trace) return deps;
+  const scoped = logger.child({ traceId: trace.traceId });
+  return { ...deps, log: (event, fields) => scoped.info(event, fields) };
+}
 
 async function dispatcherLoop(): Promise<void> {
   while (!stopping) {
@@ -210,7 +229,7 @@ async function backupLoops(): Promise<void> {
       }
       for (const message of messages) {
         try {
-          const outcome = await runBackupJob(deps, message);
+          const outcome = await runBackupJob(withMessageTrace(deps, message), message);
           log('job_outcome', { jobId: message.payload.backupJobId, outcome });
         } catch (error) {
           log('job_error', { jobId: message.payload.backupJobId, error: String(error) });
@@ -238,7 +257,7 @@ async function verificationLoops(): Promise<void> {
       }
       for (const message of messages) {
         try {
-          const outcome = await runVerification(deps, message);
+          const outcome = await runVerification(withMessageTrace(deps, message), message);
           log('verification_outcome', { jobId: message.payload.backupJobId, outcome });
         } catch (error) {
           log('verification_error', {
@@ -278,7 +297,7 @@ async function restoreLoops(): Promise<void> {
       }
       for (const message of messages) {
         try {
-          const outcome = await runRestore(deps, message);
+          const outcome = await runRestore(withMessageTrace(deps, message), message);
           log('restore_outcome', { restoreJobId: message.payload.restoreJobId, outcome });
         } catch (error) {
           log('restore_error', {

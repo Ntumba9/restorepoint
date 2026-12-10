@@ -11,9 +11,12 @@ import {
   childTrace,
   createEmfDocument,
   createLogger,
+  currentTrace,
+  currentTraceparent,
   formatTraceparent,
   parseTraceparent,
   redactFields,
+  runWithTrace,
   startTrace,
 } from '../src/index';
 
@@ -189,4 +192,35 @@ test('a child keeps the trace id and takes a new span id', () => {
   assert.equal(child.sampled, parent.sampled);
   assert.match(parent.traceId, /^[0-9a-f]{32}$/);
   assert.match(parent.spanId, /^[0-9a-f]{16}$/);
+});
+
+test('a trace follows the asynchronous work started inside it', async () => {
+  const trace = startTrace();
+  const seen = await runWithTrace(trace, async () => {
+    // Two awaits deep, the way a service reaches the outbox inside a
+    // transaction: the context has to survive the whole chain.
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    return { trace: currentTrace(), traceparent: currentTraceparent() };
+  });
+  assert.deepEqual(seen.trace, trace);
+  assert.equal(seen.traceparent, formatTraceparent(trace));
+});
+
+test('concurrent requests do not see the other trace', async () => {
+  const first = startTrace();
+  const second = startTrace();
+  const [a, b] = await Promise.all([
+    runWithTrace(first, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      return currentTrace();
+    }),
+    runWithTrace(second, async () => currentTrace()),
+  ]);
+  assert.equal(a?.traceId, first.traceId);
+  assert.equal(b?.traceId, second.traceId);
+});
+
+test('outside a request there is no trace to record, and none is invented', () => {
+  assert.equal(currentTrace(), null);
+  assert.equal(currentTraceparent(), null);
 });

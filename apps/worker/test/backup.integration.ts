@@ -187,7 +187,7 @@ async function main(): Promise<void> {
     },
   });
 
-  const enqueueBackup = async (key: string): Promise<string> => {
+  const enqueueBackup = async (key: string, traceparent?: string): Promise<string> => {
     const jobId = randomUUID();
     await platformPrisma.$transaction(async (tx) => {
       await tx.backupJob.create({
@@ -204,6 +204,7 @@ async function main(): Promise<void> {
           organisationId: orgId,
           eventType: 'BACKUP_REQUESTED',
           payload: { backupJobId: jobId },
+          traceparent: traceparent ?? null,
         },
       });
     });
@@ -269,6 +270,7 @@ async function main(): Promise<void> {
   }
   backupQueue.makeAllVisible();
   await platformPrisma.outboxEvent.delete({ where: { id: leasedRow.id } });
+
   await platformPrisma.backupJob.delete({ where: { id: jobIdLeased } });
 
   // --- 1b. A queue failure must never mark a row published ------------------
@@ -581,6 +583,39 @@ async function main(): Promise<void> {
     missingJob?.failureCategory === 'DUMP_ERROR',
     String(missingJob?.failureCategory),
   );
+
+  // --- 1b. The trace of the request travels with the message ----------------
+  // The API records the traceparent of the request that asked for a backup on
+  // the outbox row; the dispatcher has to carry it to the queue message, or the
+  // worker cannot log its lines under the same trace as the request.
+  const traceparent = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+  const tracedJobId = await enqueueBackup(`manual:${instanceId}:traced`, traceparent);
+  await publishPendingOutboxEvents({
+    prisma,
+    backupQueue,
+    verificationQueue,
+    log: () => undefined,
+  });
+  const tracedMessages = await backupQueue.receive(10, 0);
+  const tracedMessage = tracedMessages.find(
+    (message) => (message.payload as { backupJobId?: string }).backupJobId === tracedJobId,
+  );
+  check(
+    'the queue message carries the trace of the request',
+    tracedMessage?.traceparent === traceparent,
+    String(tracedMessage?.traceparent),
+  );
+  const tracedRow = await platformPrisma.outboxEvent.findFirst({
+    where: { payload: { path: ['backupJobId'], equals: tracedJobId } },
+  });
+  check('the outbox row carries the same trace', tracedRow?.traceparent === traceparent);
+  for (const message of tracedMessages) {
+    await backupQueue.delete(message.receiptHandle);
+  }
+  await platformPrisma.outboxEvent.deleteMany({
+    where: { payload: { path: ['backupJobId'], equals: tracedJobId } },
+  });
+  await platformPrisma.backupJob.delete({ where: { id: tracedJobId } });
 
   console.log(
     failures === 0

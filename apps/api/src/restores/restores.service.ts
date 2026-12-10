@@ -10,6 +10,7 @@ import { Prisma, withOrganisationContext, writeAuditEvent } from '@restorepoint/
 import { SessionUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { CompleteRestoreDto, CreateRestoreDto, RejectRestoreDto } from './dto';
+import { currentTraceparent } from '@restorepoint/observability';
 
 /** Statuses in which a restore can still be decided (approved or rejected). */
 const AWAITING_APPROVAL = 'REQUESTED';
@@ -119,6 +120,7 @@ export class RestoresService {
           organisationId: user.organisationId,
           eventType: 'RESTORE_REQUESTED',
           payload: { restoreJobId: id },
+          traceparent: currentTraceparent(),
         },
       });
       await writeAuditEvent(tx, {

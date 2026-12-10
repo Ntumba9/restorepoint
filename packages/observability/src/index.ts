@@ -9,6 +9,7 @@
  * and the W3C trace context that makes one request's work findable across the
  * API, the outbox row, the queue message and the worker that runs it.
  */
+export { currentTrace, currentTraceparent, runWithTrace } from './context';
 export { createLogger, redactFields } from './logger';
 export type { Logger, LoggerOptions, LogFields, LogLevel } from './logger';
 export { ALLOWED_DIMENSIONS, MetricDimensionError, createEmfDocument } from './metrics';
