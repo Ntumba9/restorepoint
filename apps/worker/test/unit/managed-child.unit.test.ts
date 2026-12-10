@@ -68,13 +68,17 @@ test('graceful stop asks with SIGTERM and the child exits on its own', async () 
   const dir = createTempDir('rp-managed-signal-');
   scripts.push(dir);
   const marker = join(dir.path, 'term-received');
+  const ready = join(dir.path, 'trap-installed');
   const child = new ManagedChild({
-    command: script(`trap 'touch ${marker}; exit 0' TERM\nwhile true; do sleep 0.05; done`),
+    command: script(
+      `trap 'touch ${marker}; exit 0' TERM\ntouch ${ready}\nwhile true; do sleep 0.05; done`,
+    ),
     args: [],
     killGraceMs: 2_000,
   });
   assert.ok(child.pid !== undefined);
   const pid = child.pid;
+  assert.ok(await waitUntil(() => existsSync(ready)), 'the child installed the SIGTERM trap');
   assert.ok(isAlive(pid), 'the child is running before the stop');
   const exit = await child.stop();
   assert.equal(exit.code, 0, 'the child handled SIGTERM and exited cleanly');
@@ -84,13 +88,19 @@ test('graceful stop asks with SIGTERM and the child exits on its own', async () 
 });
 
 test('a child that ignores SIGTERM is killed once the grace period ends', async () => {
+  const dir = createTempDir('rp-managed-ignore-');
+  scripts.push(dir);
+  const ready = join(dir.path, 'trap-installed');
   const child = new ManagedChild({
-    command: script("trap '' TERM\nwhile true; do sleep 0.05; done"),
+    // The trap has to be installed before the signal is sent, or the shell dies
+    // on the default disposition and the test proves nothing about escalation.
+    command: script(`trap '' TERM\ntouch ${ready}\nwhile true; do sleep 0.05; done`),
     args: [],
     killGraceMs: 200,
   });
   const pid = child.pid;
   assert.ok(pid !== undefined);
+  assert.ok(await waitUntil(() => existsSync(ready)), 'the child installed the SIGTERM trap');
   const started = Date.now();
   const exit = await child.stop();
   const elapsed = Date.now() - started;
