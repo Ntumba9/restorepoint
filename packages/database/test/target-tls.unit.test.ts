@@ -9,15 +9,50 @@
  * the libpq behaviour the pg_dump and pg_restore paths already follow.
  */
 import { strict as assert } from 'node:assert';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createServer, connect, type Server } from 'node:tls';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { buildTargetSsl, loadTargetCa, pgSslEnv } from '../src/target-tls';
 
-const FIXTURES = join(__dirname, 'fixtures');
-const CERT = readFileSync(join(FIXTURES, 'self-signed-cert.txt'), 'utf8');
-const KEY = readFileSync(join(FIXTURES, 'self-signed-key.txt'), 'utf8');
+/**
+ * The certificate is generated for this run rather than committed.
+ *
+ * It was a checked-in fixture until a secret scanner flagged it, correctly: a
+ * private key in the repository is one careless copy away from being trusted,
+ * and "it is only a test key" stops being true the moment someone reuses it.
+ * Generating it keeps every assertion below identical and keeps the key out of
+ * the tree. openssl is required, and is present in CI and on the dev machines.
+ */
+const CERT_DIR = mkdtempSync(join(tmpdir(), 'rp-target-tls-'));
+process.on('exit', () => rmSync(CERT_DIR, { recursive: true, force: true }));
+const KEY_PATH = join(CERT_DIR, 'self-signed-key.pem');
+const CERT_PATH = join(CERT_DIR, 'self-signed-cert.pem');
+execFileSync(
+  'openssl',
+  [
+    'req',
+    '-x509',
+    '-newkey',
+    'rsa:2048',
+    '-nodes',
+    '-keyout',
+    KEY_PATH,
+    '-out',
+    CERT_PATH,
+    '-days',
+    '3650',
+    '-subj',
+    '/CN=restorepoint-test.invalid',
+    '-addext',
+    'subjectAltName=DNS:restorepoint-test.invalid',
+  ],
+  { stdio: 'pipe' },
+);
+const CERT = readFileSync(CERT_PATH, 'utf8');
+const KEY = readFileSync(KEY_PATH, 'utf8');
 
 test('disable means no TLS at all', () => {
   assert.equal(buildTargetSsl('disable'), false);
@@ -45,14 +80,11 @@ test('verify-full uses the configured CA bundle', () => {
 test('loadTargetCa returns undefined when unset and throws on a non-PEM file', () => {
   assert.equal(loadTargetCa(undefined), undefined);
   assert.equal(loadTargetCa(''), undefined);
-  assert.throws(
-    () => loadTargetCa(join(FIXTURES, 'self-signed-key.txt')),
-    /does not contain a PEM certificate/,
-  );
+  assert.throws(() => loadTargetCa(KEY_PATH), /does not contain a PEM certificate/);
 });
 
 test('loadTargetCa reads a PEM bundle and caches it per path', () => {
-  const pem = loadTargetCa(join(FIXTURES, 'self-signed-cert.txt'));
+  const pem = loadTargetCa(CERT_PATH);
   assert.equal(pem, CERT);
 });
 
