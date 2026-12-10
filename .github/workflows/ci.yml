@@ -176,7 +176,7 @@ jobs:
       - name: trivy gate on critical vulnerabilities
         uses: aquasecurity/trivy-action@0.28.0
         with:
-          image-ref: restorepoint-${{ matrix.app }}:${{ GITHUB_SHA }}
+          image-ref: restorepoint-${{ matrix.app }}:${{ github.sha }}
           severity: CRITICAL
           ignore-unfixed: true
           exit-code: '1'
@@ -188,7 +188,7 @@ jobs:
         if: always()
         uses: aquasecurity/trivy-action@0.28.0
         with:
-          image-ref: restorepoint-${{ matrix.app }}:${{ GITHUB_SHA }}
+          image-ref: restorepoint-${{ matrix.app }}:${{ github.sha }}
           severity: HIGH
           ignore-unfixed: true
           format: sarif
