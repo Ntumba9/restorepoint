@@ -20,6 +20,7 @@ import EmbeddedPostgres from 'embedded-postgres';
 import { execFileSync } from 'node:child_process';
 import { runCrashDrill } from './backup-crash-drill.js';
 import { runPostUploadDrill } from './backup-post-upload-drill.js';
+import { runStaleScannerDrill } from './backup-stale-scanner-drill.js';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -423,6 +424,13 @@ async function main(): Promise<void> {
       await runCrashDrill({ deps, enqueueBackup, platformPrisma, workerUrl });
     } catch (error) {
       check('worker crash recovery drill', false, String(error));
+    }
+
+    // --- 4a. The stale-job loop the worker actually runs --------------------
+    try {
+      await runStaleScannerDrill({ deps, enqueueBackup, platformPrisma });
+    } catch (error) {
+      check('stale-job scanner drill', false, String(error));
     }
 
     // --- 4b. Process loss after the upload, before the acknowledgement ------

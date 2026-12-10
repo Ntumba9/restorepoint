@@ -30,7 +30,7 @@ import type {
   RestoreRequestedMessage,
   VerificationRequestedMessage,
 } from '../src/aws.js';
-import { recoverStaleJobs } from '../src/backup/recovery.js';
+import { startStaleJobScanner } from '../src/backup/stale-scanner.js';
 import { runBackupJob, type BackupWorkerDeps } from '../src/backup/run-backup-job.js';
 import { publishPendingOutboxEvents } from '../src/outbox/dispatcher.js';
 import { createTempDir } from '../src/process/managed-child.js';
@@ -200,7 +200,26 @@ export async function runPostUploadDrill(options: DrillOptions): Promise<void> {
       // The object is orphaned until the retry. Wait for the real heartbeat to
       // go stale, recover, then let the broker redeliver and run the job again.
       await sleep(Math.max(0, (before.heartbeatAt?.getTime() ?? 0) + STALE_MS + 20 - Date.now()));
-      assert.equal(await recoverStaleJobs(deps.prisma, STALE_MS, deps.log), 1);
+      // Recovered by the loop the worker runs, not by calling the recovery
+      // function here.
+      const scanner = startStaleJobScanner({
+        prisma: deps.prisma,
+        staleAfterMs: STALE_MS,
+        intervalMs: 50,
+        log: deps.log,
+      });
+      let recoveredByScanner = false;
+      try {
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline && !recoveredByScanner) {
+          recoveredByScanner = (await job()).status === 'QUEUED';
+          if (!recoveredByScanner) await sleep(25);
+        }
+      } finally {
+        scanner.stop();
+        await scanner.done;
+      }
+      assert.ok(recoveredByScanner, 'the stale scanner re-queued the job');
       const recovered = await job();
       assert.equal(recovered.status, 'QUEUED');
       assert.equal(recovered.failureCategory, 'WORKER_LOST');

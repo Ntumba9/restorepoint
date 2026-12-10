@@ -6,7 +6,7 @@ import { emitHealthSignals } from './signals/health.js';
 import { createPrismaClient } from '@restorepoint/database';
 import { buildAwsDrivers } from './aws.js';
 import { runBackupJob } from './backup/run-backup-job.js';
-import { recoverStaleJobs } from './backup/recovery.js';
+import { startStaleJobScanner } from './backup/stale-scanner.js';
 import { publishPendingOutboxEvents } from './outbox/dispatcher.js';
 import { runVerification } from './verification/run-verification.js';
 import { runRestore } from './restore/run-restore-job.js';
@@ -287,16 +287,15 @@ async function healthLoop(): Promise<void> {
 
 async function backupLoops(): Promise<void> {
   const deps = { prisma, ...drivers, env, log };
-  const sweeper = (async () => {
-    while (!stopping) {
-      try {
-        await recoverStaleJobs(prisma, env.BACKUP_STALE_AFTER_MS, log);
-      } catch (error) {
-        log('sweeper_error', { error: String(error) });
-      }
-      await sleep(env.BACKUP_STALE_AFTER_MS);
-    }
-  })();
+  // The real stale-job loop: one pass per BACKUP_STALE_AFTER_MS, surviving its
+  // own errors, and stopping when the process is asked to stop.
+  const sweeper = startStaleJobScanner({
+    prisma,
+    staleAfterMs: env.BACKUP_STALE_AFTER_MS,
+    intervalMs: env.BACKUP_STALE_AFTER_MS,
+    log,
+    shouldStop: () => stopping,
+  }).done;
 
   const poller = (async () => {
     while (!stopping) {

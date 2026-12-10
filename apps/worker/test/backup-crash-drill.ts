@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { FakeArtifactStore, FakeJobQueue } from '@restorepoint/aws';
 import type { PrismaClient } from '@restorepoint/database';
 import type { BackupRequestedMessage } from '../src/aws.js';
-import { recoverStaleJobs } from '../src/backup/recovery.js';
+import { runStaleScannerPass, startStaleJobScanner } from '../src/backup/stale-scanner.js';
 import { runBackupJob, type BackupWorkerDeps } from '../src/backup/run-backup-job.js';
 
 const STALE_MS = 1000;
@@ -114,7 +114,26 @@ export async function runCrashDrill({
     // Do not backdate the heartbeat or force the message visible. Wait until
     // the real timestamps have crossed the deliberately short test windows.
     await sleep(Math.max(0, before.heartbeatAt.getTime() + STALE_MS + 20 - Date.now()));
-    assert.equal(await recoverStaleJobs(deps.prisma, STALE_MS, deps.log), 1);
+    // The real loop, not a direct call: the worker's scanner notices the stale
+    // job on its own interval.
+    const scanner = startStaleJobScanner({
+      prisma: deps.prisma,
+      staleAfterMs: STALE_MS,
+      intervalMs: 50,
+      log: deps.log,
+    });
+    let recoveredByScanner = false;
+    try {
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline && !recoveredByScanner) {
+        recoveredByScanner = (await job()).status === 'QUEUED';
+        if (!recoveredByScanner) await sleep(25);
+      }
+    } finally {
+      scanner.stop();
+      await scanner.done;
+    }
+    assert.ok(recoveredByScanner, 'the production scanner re-queued the job');
     const recovered = await job();
     assert.equal(recovered.status, 'QUEUED');
     assert.equal(recovered.attempt, 1);
@@ -124,7 +143,10 @@ export async function runCrashDrill({
     assert.equal(lost[0]?.action, 'BACKUP_WORKER_LOST');
     assert.equal(lost[0]?.actorType, 'SYSTEM');
     assert.deepEqual(lost[0]?.metadata, { attempt: 1, exhausted: false });
-    assert.equal(await recoverStaleJobs(deps.prisma, STALE_MS, deps.log), 0);
+    assert.equal(
+      await runStaleScannerPass({ prisma: deps.prisma, staleAfterMs: STALE_MS, log: deps.log }),
+      0,
+    );
     trace('stale-recovered', {
       status: recovered.status,
       attempt: recovered.attempt,
