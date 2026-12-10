@@ -2,7 +2,7 @@
 
 Cloud backup, infrastructure resilience and disaster recovery platform for business-critical databases.
 
-**Status: Phase 6 complete: backup verification.** A separate verification worker claims each artifact, recomputes its SHA-256 from the bytes actually read, validates the archive with `pg_restore --list`, checks metadata consistency, quarantines anything that fails, and marks a job VERIFIED only when all three checks pass. Only VERIFIED backups count toward RPO. Built on the earlier phases: the backup engine (instance registration with live connection checks, transactional outbox, streaming `pg_dump` into multipart upload with incremental SHA-256, heartbeats, retry/backoff, crash re-drive), per-organisation SSE-KMS encryption contexts (ADR 0006), the S3 bucket module (versioning, TLS-only and KMS-only policy, lifecycle and partial-upload cleanup) passing terraform validate, storage metrics, and the Phase 3 foundations (Prisma schema and migrations, row-level security, authentication, RBAC, append-only audit trail, structured logging). The restore engine and dashboard are not built yet. See [docs/roadmap.md](docs/roadmap.md) for the phased plan and the phase acceptance docs ([Phase 1](docs/phase-1-acceptance.md), [Phase 2](docs/phase-2-acceptance.md), [Phase 3](docs/phase-3-acceptance.md), [Phase 4](docs/phase-4-acceptance.md), [Phase 5](docs/phase-5-acceptance.md), [Phase 6](docs/phase-6-acceptance.md)) for what each delivered and how it was verified. Untested-until-real-AWS items (KMS grant isolation, lifecycle behaviour, LocalStack) are labelled in the acceptance docs.
+**Status: Phase 7 complete: disaster recovery engine.** A restore request needs four-eyes approval, then a separate restore worker provisions a throwaway target database, re-verifies the artifact's checksum before a byte lands, streams `pg_restore` into the target, and verifies what came back (schema integrity against the archive's table of contents, row counts, smoke queries, freshness) before marking it READY with a measured RTO. Corrupt, deleted or unverified artifacts abort cleanly with their own category and leave no half-restored database behind. Built on the earlier phases: backup verification (checksum recomputation, `pg_restore --list` structure validation, quarantine, verified-only RPO), the backup engine (instance registration with live connection checks, transactional outbox, streaming `pg_dump` into multipart upload with incremental SHA-256, heartbeats, retry/backoff, crash re-drive), per-organisation SSE-KMS encryption contexts (ADR 0006), the S3 bucket module passing terraform validate, and the Phase 3 foundations (Prisma schema and migrations, row-level security, authentication, RBAC, append-only audit trail). The dashboard is not built yet. See [docs/roadmap.md](docs/roadmap.md) for the phased plan and the phase acceptance docs ([Phase 1](docs/phase-1-acceptance.md), [Phase 2](docs/phase-2-acceptance.md), [Phase 3](docs/phase-3-acceptance.md), [Phase 4](docs/phase-4-acceptance.md), [Phase 5](docs/phase-5-acceptance.md), [Phase 6](docs/phase-6-acceptance.md), [Phase 7](docs/phase-7-acceptance.md)) for what each delivered and how it was verified. Untested-until-real-AWS items (KMS grant isolation, lifecycle behaviour, LocalStack, S3 reads during a restore) are labelled in the acceptance docs.
 
 ## Problem statement
 
@@ -65,6 +65,7 @@ Design documentation:
 | [docs/phase-4-acceptance.md](docs/phase-4-acceptance.md)       | Phase 4 acceptance criteria, verification record and limits  |
 | [docs/phase-5-acceptance.md](docs/phase-5-acceptance.md)       | Phase 5 acceptance criteria, verification record and limits  |
 | [docs/phase-6-acceptance.md](docs/phase-6-acceptance.md)       | Phase 6 acceptance criteria, verification record and limits  |
+| [docs/phase-7-acceptance.md](docs/phase-7-acceptance.md)       | Phase 7 acceptance criteria, verification record and limits  |
 | [docs/adr/](docs/adr/)                                         | Architecture Decision Records                                |
 
 ## Technology stack
@@ -129,6 +130,7 @@ The platform database schema is specified in [docs/database-schema.md](docs/data
 - API: `npm run dev:api` (health endpoint at <http://localhost:3001/v1/health>, reports database status)
 - Backup worker: `WORKER_ROLE=backup npm run dev:worker` (outbox dispatcher, backup queue poller, stale-job sweeper)
 - Verification worker: `WORKER_ROLE=verification npm run dev:worker` (outbox dispatcher, verification queue poller)
+- Restore worker: `WORKER_ROLE=restore npm run dev:worker` (outbox dispatcher, restore queue poller, stale-restore sweeper)
 - Web dashboard: Phase 12
 
 API surface so far:
@@ -143,6 +145,10 @@ API surface so far:
 - `GET /v1/backup-jobs` and `/v1/backup-jobs/:id` - job status, failure category and, once committed, artifact checksum and size
 - `GET /v1/organisations/current/storage` - artifact count, total bytes and per-instance breakdown from the artifact ledger
 - `GET /v1/database-instances/:id/rpo` - last verified backup, its age, verified vs unverified counts; only VERIFIED backups move the recovery point
+- `POST /v1/restores` - request a restore of a VERIFIED artifact; honours `Idempotency-Key`
+- `POST /v1/restores/:id/approve` and `/reject` - four-eyes approval (an OWNER may self-approve as recorded break-glass); approval enqueues the job through the outbox
+- `GET /v1/restores` and `/v1/restores/:id` - status, isolated target, RTO target/actual, RPO for the restore, failure category and every recorded check
+- `POST /v1/restores/:id/complete` - close a READY restore after a human has inspected the target
 
 ## Running tests
 
@@ -150,7 +156,7 @@ API surface so far:
 npm run test:integration
 ```
 
-Five integration suites run against an embedded PostgreSQL (a real Postgres binary with the actual migrations applied, no mocks): RLS isolation and audit append-only (8 checks), the auth/RBAC flow against a live API (16 checks), instance registration and backup intent against a live API with a real second Postgres as the source (25 checks), the backup engine end to end with a real `pg_dump`, crash re-drive and failure-path coverage (31 checks), and the verification engine with deliberate corruption, quarantine and verified-only restorability (25 checks). The backup suite needs a `pg_dump` matching the embedded server major version (`PG_DUMP_BIN`); without one it skips the dump checks loudly instead of pretending. The static gates are `npm run typecheck`, `npm run lint` and `npm run format:check`.
+Seven integration suites run against an embedded PostgreSQL (a real Postgres binary with the actual migrations applied, no mocks): RLS isolation and audit append-only (8 checks), the auth/RBAC flow against a live API (16 checks), instance registration and backup intent against a live API with a real second Postgres as the source (25 checks), the backup engine end to end with a real `pg_dump`, crash re-drive and failure-path coverage (31 checks), the verification engine with deliberate corruption, quarantine and verified-only restorability (25 checks), the restore engine's full drill (backup, verify, restore into an isolated target, verify, READY with RTO) plus corrupt, deleted, unverified and unusable artifacts and a re-driven crash (36 checks), and the restore approval flow against a live API: four-eyes, break-glass, rejection, RBAC and cross-organisation isolation (28 checks). The dump and restore suites need `pg_dump` and `pg_restore` matching the embedded server major version (`PG_DUMP_BIN`, `PG_RESTORE_BIN`); without them the dump checks skip loudly instead of pretending. The static gates are `npm run typecheck`, `npm run lint` and `npm run format:check`.
 
 ## AWS deployment
 
@@ -166,13 +172,15 @@ See [docs/threat-model.md](docs/threat-model.md). Headline properties: organisat
 
 ## Disaster recovery methodology
 
-See [docs/restoration-lifecycle.md](docs/restoration-lifecycle.md). Restores run against isolated targets, are verified before being marked ready, and are measured against declared RPO/RTO objectives. Failure simulations are planned for Phase 13 and are never run against production resources.
+See [docs/restoration-lifecycle.md](docs/restoration-lifecycle.md). Restores require four-eyes approval, run against isolated throwaway targets, are verified before being marked ready, and are measured against declared RPO/RTO objectives. Promotion into production stays a human decision. Failure simulations are planned for Phase 13 and are never run against production resources.
 
 ## Known limitations and future improvements
 
 Current, honest limitations:
 
-- Everything from Phase 4 onwards is unbuilt. No backup engine, restore engine, queue consumption, dashboard, infrastructure or deployments exist yet.
+- No dashboard, no infrastructure and no deployments exist yet; the API, backup worker, verification worker and restore worker do.
+- Restore targets are throwaway databases on the configured target server. In production that must be a restore-only instance (`RESTORE_TARGET_HOST`); with it unset the worker provisions on the source's own server, which is the documented dev behaviour and recorded per job.
+- Nothing alerts a human yet. Failures are durable facts an alarm can key on, but notification and CloudWatch alarms are Phases 8 and 10.
 - Nothing in this repository has been tested against AWS. Where a design decision depends on AWS behaviour, it is marked as unverified until Phase 8 provisions real infrastructure.
 - PostgreSQL is the only supported database engine in v1; MySQL is a designed-for extension, not a commitment.
 - RPO/RTO figures will be measured, not estimated, once the system runs. Any number quoted before then would be fabrication.

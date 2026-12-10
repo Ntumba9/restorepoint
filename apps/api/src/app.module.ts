@@ -8,6 +8,7 @@ import { DatabaseInstancesModule } from './database-instances/database-instances
 import { HealthModule } from './health/health.module';
 import { OrganisationsModule } from './organisations/organisations.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { RestoresModule } from './restores/restores.module';
 
 const env = loadEnv(process.env);
 
@@ -27,6 +28,7 @@ const env = loadEnv(process.env);
     AuthModule,
     DatabaseInstancesModule,
     BackupJobsModule,
+    RestoresModule,
     OrganisationsModule,
     HealthModule,
   ],

@@ -44,6 +44,22 @@ const envSchema = z.object({
   // A verification that keeps failing to read the artifact is retried this
   // many times before the job is failed.
   VERIFICATION_MAX_ATTEMPTS: z.coerce.number().int().positive().default(3),
+  // Restore targets are provisioned as throwaway databases, never on the
+  // source database itself. In production these point at a restore-only
+  // instance (docs/restoration-lifecycle.md); when unset the worker provisions
+  // on the same server as the source, which is the documented dev behaviour.
+  RESTORE_TARGET_HOST: z.string().optional(),
+  RESTORE_TARGET_PORT: z.coerce.number().int().positive().optional(),
+  RESTORE_TARGET_USERNAME: z.string().optional(),
+  RESTORE_TARGET_PASSWORD_SECRET_REF: z.string().optional(),
+  RESTORE_TARGET_MAINTENANCE_DB: z.string().default('postgres'),
+  // Prefix for per-restore databases, e.g. rp_restore_<job>.
+  RESTORE_TARGET_PREFIX: z.string().default('rp_restore_'),
+  // A restore whose target cannot be provisioned is retried this many times.
+  RESTORE_MAX_ATTEMPTS: z.coerce.number().int().positive().default(2),
+  // Job-level ceiling for a restore; a restore that exceeds it fails instead
+  // of holding the target open forever.
+  RESTORE_TIMEOUT_MINUTES: z.coerce.number().int().positive().default(120),
   // Heartbeat cadence while a job runs; a job with no heartbeat for
   // BACKUP_STALE_AFTER_MS is treated as crashed and re-driven.
   BACKUP_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().positive().default(30_000),

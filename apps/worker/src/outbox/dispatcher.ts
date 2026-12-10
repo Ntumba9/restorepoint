@@ -1,11 +1,16 @@
 import type { PrismaClient } from '@restorepoint/database';
 import type { JobQueue } from '@restorepoint/aws';
-import type { BackupRequestedMessage, VerificationRequestedMessage } from '../aws.js';
+import type {
+  BackupRequestedMessage,
+  RestoreRequestedMessage,
+  VerificationRequestedMessage,
+} from '../aws.js';
 
 export interface DispatcherDeps {
   prisma: PrismaClient;
   backupQueue: JobQueue<BackupRequestedMessage>;
   verificationQueue: JobQueue<VerificationRequestedMessage>;
+  restoreQueue: JobQueue<RestoreRequestedMessage>;
   log: (event: string, fields: Record<string, unknown>) => void;
 }
 
@@ -38,6 +43,11 @@ export async function publishPendingOutboxEvents(deps: DispatcherDeps): Promise<
         await deps.verificationQueue.send(
           event.payload as unknown as VerificationRequestedMessage,
           `verification:${event.id}`,
+        );
+      } else if (event.eventType === 'RESTORE_REQUESTED') {
+        await deps.restoreQueue.send(
+          event.payload as unknown as RestoreRequestedMessage,
+          `restore:${event.id}`,
         );
       } else {
         deps.log('outbox_unknown_event_type', { eventId: event.id, eventType: event.eventType });

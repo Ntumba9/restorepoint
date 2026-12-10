@@ -1,6 +1,6 @@
 # RestorePoint Implementation Roadmap
 
-Status: Phase 1 of 14 complete (this document set). Each phase lists scope, exit criteria, and the acceptance criteria for entering the next phase. Phases are sequential by design; overlap happens only when a phase's exit criteria are met.
+Status: Phase 7 of 14 complete. Phases 1-7 are implemented and covered by integration tests; Phases 8-14 remain. Each phase lists scope, exit criteria, and the acceptance criteria for entering the next phase. Phases are sequential by design; overlap happens only when a phase's exit criteria are met.
 
 ## Phase 1 — Architecture and technical specification ✅ (this deliverable)
 
@@ -27,12 +27,12 @@ Exit criteria: backup of a real local Postgres container completes end to end ag
 Scope: SSE-KMS encryption path, per-organisation data keys, bucket layout and policies, lifecycle rules, partial-upload cleanup, storage metrics.
 Exit criteria: artifacts unreadable without the correct KMS grant (verified against real AWS dev account if available, otherwise explicitly marked as LocalStack-only and untested); lifecycle rules proven by Terraform-applied configuration; zero credentials in code (CI grep + gitleaks).
 
-## Phase 6 — Backup verification
+## Phase 6 — Backup verification ✅
 
 Scope: verification worker (checksum recomputation, `pg_restore --list` structure validation, metadata consistency), verification reports, quarantine flow, RPO accounting for verified-only backups.
 Exit criteria: deliberately corrupted artifact is caught and quarantined (test); tampered metadata is caught (test); only `VERIFIED` artifacts are restorable; verification failures alert.
 
-## Phase 7 — Disaster recovery engine
+## Phase 7 — Disaster recovery engine ✅
 
 Scope: restore request/approval flow (four-eyes), isolated target provisioning, pre-restore checksum re-check, `pg_restore` execution, post-restore verification (row counts, schema integrity, smoke queries), RTO measurement, restore audit trail.
 Exit criteria: full drill on a seeded database: backup -> verify -> restore -> verify -> READY, with RTO/RPO recorded; corrupt-artifact restore aborts before touching a target; self-approval blocked except audited OWNER break-glass.

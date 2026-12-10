@@ -5,12 +5,14 @@ import { runBackupJob } from './backup/run-backup-job.js';
 import { recoverStaleJobs } from './backup/recovery.js';
 import { publishPendingOutboxEvents } from './outbox/dispatcher.js';
 import { runVerification } from './verification/run-verification.js';
+import { runRestore } from './restore/run-restore-job.js';
+import { recoverStaleRestores } from './restore/recovery.js';
 
 /**
  * Worker process. One role per process, chosen with WORKER_ROLE:
  *   backup       - outbox dispatcher, backup queue poller, stale-job sweeper
  *   verification - outbox dispatcher, verification queue poller
- *   restore      - Phase 7
+ *   restore      - outbox dispatcher, restore queue poller, stale-restore sweeper
  * The dispatcher runs in whichever role owns a queue's consumer, so an
  * outbox row is only published by a process that can also consume it.
  */
@@ -23,11 +25,6 @@ const env = loadEnv(process.env);
 if (!env.WORKER_ROLE) {
   console.error('WORKER_ROLE is required: backup | verification | restore');
   process.exit(1);
-}
-
-if (env.WORKER_ROLE === 'restore') {
-  log('role_not_implemented', { role: env.WORKER_ROLE, phase: 'restore lands in Phase 7' });
-  process.exit(0);
 }
 
 const prisma = createPrismaClient();
@@ -116,12 +113,54 @@ async function verificationLoops(): Promise<void> {
   await Promise.all([dispatcherLoop(), poller]);
 }
 
+async function restoreLoops(): Promise<void> {
+  const deps = { prisma, ...drivers, env, log };
+  const sweeper = (async () => {
+    while (!stopping) {
+      try {
+        await recoverStaleRestores(prisma, env.BACKUP_STALE_AFTER_MS, log);
+      } catch (error) {
+        log('restore_sweeper_error', { error: String(error) });
+      }
+      await sleep(env.BACKUP_STALE_AFTER_MS);
+    }
+  })();
+
+  const poller = (async () => {
+    while (!stopping) {
+      let messages;
+      try {
+        messages = await drivers.restoreQueue.receive(1, 5);
+      } catch (error) {
+        log('restore_poll_error', { error: String(error) });
+        await sleep(2_000);
+        continue;
+      }
+      for (const message of messages) {
+        try {
+          const outcome = await runRestore(deps, message);
+          log('restore_outcome', { restoreJobId: message.payload.restoreJobId, outcome });
+        } catch (error) {
+          log('restore_error', {
+            restoreJobId: message.payload.restoreJobId,
+            error: String(error),
+          });
+        }
+      }
+    }
+  })();
+
+  await Promise.all([dispatcherLoop(), sweeper, poller]);
+}
+
 async function main(): Promise<void> {
   log('worker_started', { role: env.WORKER_ROLE, driver: env.AWS_DRIVER });
   if (env.WORKER_ROLE === 'backup') {
     await backupLoops();
-  } else {
+  } else if (env.WORKER_ROLE === 'verification') {
     await verificationLoops();
+  } else {
+    await restoreLoops();
   }
   await prisma.$disconnect();
 }

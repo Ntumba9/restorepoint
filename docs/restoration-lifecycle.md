@@ -1,6 +1,6 @@
 # Restoration Lifecycle
 
-Status: Phase 1 design. The contract for the Phase 7 implementation.
+Status: implemented in Phase 7. Where the implementation diverges from this design, the divergence is stated in [phase-7-acceptance.md](phase-7-acceptance.md).
 
 ## Principles
 

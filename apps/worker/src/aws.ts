@@ -22,10 +22,15 @@ export interface VerificationRequestedMessage {
   backupJobId: string;
 }
 
+export interface RestoreRequestedMessage {
+  restoreJobId: string;
+}
+
 export interface AwsDrivers {
   artifactStore: ArtifactStore;
   backupQueue: JobQueue<BackupRequestedMessage>;
   verificationQueue: JobQueue<VerificationRequestedMessage>;
+  restoreQueue: JobQueue<RestoreRequestedMessage>;
   secretStore: SecretStore;
   keyManager: KeyManager;
 }
@@ -41,14 +46,15 @@ export function buildAwsDrivers(env: Env): AwsDrivers {
       artifactStore: new FakeArtifactStore(env.BACKUP_BUCKET_NAME),
       backupQueue: new FakeJobQueue<BackupRequestedMessage>(),
       verificationQueue: new FakeJobQueue<VerificationRequestedMessage>(),
+      restoreQueue: new FakeJobQueue<RestoreRequestedMessage>(),
       secretStore: new FakeSecretStore(),
       keyManager: new FakeKeyManager(),
     };
   }
   const clientConfig = { region: env.AWS_REGION, endpoint: env.AWS_ENDPOINT_URL };
-  if (!env.SQS_BACKUP_QUEUE_URL || !env.SQS_VERIFICATION_QUEUE_URL) {
+  if (!env.SQS_BACKUP_QUEUE_URL || !env.SQS_VERIFICATION_QUEUE_URL || !env.SQS_RESTORE_QUEUE_URL) {
     throw new Error(
-      'SQS_BACKUP_QUEUE_URL and SQS_VERIFICATION_QUEUE_URL are required when AWS_DRIVER=aws',
+      'SQS_BACKUP_QUEUE_URL, SQS_VERIFICATION_QUEUE_URL and SQS_RESTORE_QUEUE_URL are required when AWS_DRIVER=aws',
     );
   }
   const platformKeyArn = env.BACKUP_KMS_KEY_ARN;
@@ -64,6 +70,7 @@ export function buildAwsDrivers(env: Env): AwsDrivers {
       env.SQS_VERIFICATION_QUEUE_URL,
       clientConfig,
     ),
+    restoreQueue: new SqsJobQueue<RestoreRequestedMessage>(env.SQS_RESTORE_QUEUE_URL, clientConfig),
     secretStore: new SecretsManagerSecretStore(clientConfig),
     keyManager: new KmsKeyManager(platformKeyArn, clientConfig),
   };
