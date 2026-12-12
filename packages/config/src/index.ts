@@ -106,6 +106,10 @@ const envSchema = z.object({
   // Hard ceiling on a single backup job. A dump that reaches it is stopped and
   // the job fails permanently instead of holding a worker forever.
   BACKUP_JOB_TIMEOUT_MINUTES: z.coerce.number().int().positive().default(240),
+  // How long a child process the worker started (pg_dump) gets between SIGTERM
+  // and SIGKILL when the worker stops it. Bounds how long a shutdown can wait
+  // for a dump that ignores the polite request.
+  BACKUP_CHILD_KILL_GRACE_MS: z.coerce.number().int().positive().default(5_000),
   // How long a worker waits for its in-flight job after SIGTERM before it
   // exits anyway, so a rolling deploy cannot hang on a wedged job.
   WORKER_DRAIN_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),

@@ -6,12 +6,13 @@ import { emitHealthSignals } from './signals/health.js';
 import { createPrismaClient } from '@restorepoint/database';
 import { buildAwsDrivers } from './aws.js';
 import { runBackupJob } from './backup/run-backup-job.js';
-import { recoverStaleJobs } from './backup/recovery.js';
+import { startStaleJobScanner } from './backup/stale-scanner.js';
 import { publishPendingOutboxEvents } from './outbox/dispatcher.js';
 import { runVerification } from './verification/run-verification.js';
 import { runRestore } from './restore/run-restore-job.js';
 import { recoverStaleRestores } from './restore/recovery.js';
 import { startDrainGuard } from './lifecycle.js';
+import { stopAllManagedChildren } from './process/managed-child.js';
 import { tryAcquireLeaderLock, type LeaderLock } from './scheduler/leader-lock.js';
 import { runSchedulerTick } from './scheduler/run-scheduler-tick.js';
 import { runRetentionTick } from './retention/run-retention.js';
@@ -92,8 +93,10 @@ let cancelDrain: (() => void) | undefined;
 /**
  * SIGTERM stops the loops from receiving new messages. The job already in hand
  * is awaited, so a deploy cannot leave a half-written artifact, but the wait is
- * bounded: past WORKER_DRAIN_TIMEOUT_MS the process exits rather than letting
- * the orchestrator kill it later.
+ * bounded: past WORKER_DRAIN_TIMEOUT_MS the process ends the child processes it
+ * started (pg_dump gets SIGTERM, then SIGKILL after the grace period) and then
+ * exits, rather than leaving a dump running with no owner or letting the
+ * orchestrator kill it later.
  */
 const beginShutdown = (signal: string): void => {
   if (stopping) {
@@ -105,7 +108,11 @@ const beginShutdown = (signal: string): void => {
   stopHeartbeat();
   cancelDrain = startDrainGuard({
     timeoutMs: env.WORKER_DRAIN_TIMEOUT_MS,
-    onExpire: () => process.exit(1),
+    onExpire: () => {
+      void stopAllManagedChildren(env.BACKUP_CHILD_KILL_GRACE_MS)
+        .catch((error: unknown) => log('worker_child_stop_error', { error: String(error) }))
+        .finally(() => process.exit(1));
+    },
     log,
   });
 };
@@ -280,16 +287,15 @@ async function healthLoop(): Promise<void> {
 
 async function backupLoops(): Promise<void> {
   const deps = { prisma, ...drivers, env, log };
-  const sweeper = (async () => {
-    while (!stopping) {
-      try {
-        await recoverStaleJobs(prisma, env.BACKUP_STALE_AFTER_MS, log);
-      } catch (error) {
-        log('sweeper_error', { error: String(error) });
-      }
-      await sleep(env.BACKUP_STALE_AFTER_MS);
-    }
-  })();
+  // The real stale-job loop: one pass per BACKUP_STALE_AFTER_MS, surviving its
+  // own errors, and stopping when the process is asked to stop.
+  const sweeper = startStaleJobScanner({
+    prisma,
+    staleAfterMs: env.BACKUP_STALE_AFTER_MS,
+    intervalMs: env.BACKUP_STALE_AFTER_MS,
+    log,
+    shouldStop: () => stopping,
+  }).done;
 
   const poller = (async () => {
     while (!stopping) {

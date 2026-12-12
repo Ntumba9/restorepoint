@@ -27,6 +27,7 @@
     "test:integration:auth": "npm run build && tsx apps/api/test/auth.integration.ts",
     "test:integration:instances": "npm run build && tsx apps/api/test/instances.integration.ts",
     "test:integration:backup": "npm run build:packages && tsx apps/worker/test/backup.integration.ts",
+    "test:integration:aws-sqs": "npm run build:packages && tsx apps/worker/test/aws-sqs.integration.ts",
     "test:integration:verification": "npm run build:packages && tsx apps/worker/test/verification.integration.ts",
     "test:integration:restore": "npm run build:packages && tsx apps/worker/test/restore.integration.ts",
     "test:integration:restores-api": "npm run build && tsx apps/api/test/restores.integration.ts",

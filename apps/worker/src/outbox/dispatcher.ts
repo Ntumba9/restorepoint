@@ -1,5 +1,6 @@
 import type { PrismaClient } from '@restorepoint/database';
 import type { JobQueue } from '@restorepoint/aws';
+import type { FaultInjector } from '../faults.js';
 import type {
   BackupRequestedMessage,
   RestoreRequestedMessage,
@@ -12,6 +13,8 @@ export interface DispatcherDeps {
   verificationQueue: JobQueue<VerificationRequestedMessage>;
   restoreQueue: JobQueue<RestoreRequestedMessage>;
   log: (event: string, fields: Record<string, unknown>) => void;
+  /** Optional failure injection, absent in production. */
+  faults?: FaultInjector;
 }
 
 /** How long a dispatcher holds a row before another may take it. */
@@ -64,6 +67,7 @@ export async function publishPendingOutboxEvents(
     if (claim.count === 0) continue; // another dispatcher holds the lease
 
     try {
+      await deps.faults?.trip('outbox.publish', { outboxEventId: event.id, type: event.eventType });
       await publishEvent(
         deps,
         event.id,

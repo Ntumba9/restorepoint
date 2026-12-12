@@ -8,7 +8,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { FakeArtifactStore, FakeJobQueue } from '@restorepoint/aws';
 import type { PrismaClient } from '@restorepoint/database';
 import type { BackupRequestedMessage } from '../src/aws.js';
-import { recoverStaleJobs } from '../src/backup/recovery.js';
+import { runStaleScannerPass, startStaleJobScanner } from '../src/backup/stale-scanner.js';
+import { processIdentity, waitUntilNotRunning } from './support/process-state.js';
 import { runBackupJob, type BackupWorkerDeps } from '../src/backup/run-backup-job.js';
 
 const STALE_MS = 1000;
@@ -43,8 +44,9 @@ export async function runCrashDrill({
     });
   const queue = new FakeJobQueue<BackupRequestedMessage>(VISIBILITY_MS);
   const store = new FakeArtifactStore('restorepoint-crash-test');
+  const correlationId = `00-${randomUUID().replace(/-/g, '')}-${randomUUID().slice(0, 16)}-01`;
   // Dispatch once here so the fake broker lives independently of the child.
-  await queue.send({ backupJobId: jobId }, jobId);
+  await queue.send({ backupJobId: jobId }, jobId, correlationId);
   const [first] = await queue.receive(1, 0);
   assert.ok(first, 'initial broker delivery');
   assert.equal(first.approximateReceiveCount, 1);
@@ -62,16 +64,28 @@ export async function runCrashDrill({
     child.once('close', (_, signal) => resolve(signal)),
   );
   try {
+    let dumpPid: number | undefined;
+    // The dump's start time pins the pid to this process, so a reused pid cannot
+    // be mistaken for the dump still running.
+    let dumpStarttime: string | undefined;
     const barrier = new Promise<{ key: string; bytes: number }>((resolve, reject) => {
       const timeout = setTimeout(
         () => reject(new Error('timed out waiting for the first dump chunk')),
         15_000,
       );
-      child.once('message', (message: { type: string; key: string; bytes: number }) => {
-        clearTimeout(timeout);
-        if (message.type !== 'dump-chunk') reject(new Error('unexpected worker message'));
-        else resolve(message);
-      });
+      child.on(
+        'message',
+        (message: { type: string; key?: string; bytes?: number; pid?: number }) => {
+          if (message.type === 'dump-pid') {
+            dumpPid = message.pid;
+            dumpStarttime = processIdentity(message.pid).starttime;
+            return;
+          }
+          clearTimeout(timeout);
+          if (message.type !== 'dump-chunk') reject(new Error('unexpected worker message'));
+          else resolve({ key: String(message.key), bytes: Number(message.bytes) });
+        },
+      );
       child.once('error', (error) => {
         clearTimeout(timeout);
         reject(error);
@@ -97,12 +111,23 @@ export async function runCrashDrill({
     assert.deepEqual(await queue.receive(1, 0), [], 'the delivery remains in flight');
     assert.equal(child.kill('SIGKILL'), true);
     assert.equal(await exited, 'SIGKILL');
+    // The dump is a separate process with its own lifetime. After the worker is
+    // gone it must not still be running: a running dump would keep reading the
+    // source database and writing into a pipe nobody reads. A defunct entry is
+    // the container's init not reaping it, not work in progress.
+    assert.ok(dumpPid !== undefined, 'the worker reported its dump pid');
+    const dumpState = await waitUntilNotRunning(dumpPid, 5_000, dumpStarttime);
+    assert.notEqual(dumpState, 'running', 'pg_dump was not left running after the worker died');
     assert.equal((await job()).status, 'UPLOADING', 'process exit did not run failure cleanup');
     assert.equal((await artifacts()).length, 0);
     assert.equal(await verificationCount(), 0);
     assert.equal((await audits()).length, 0);
     trace('worker-killed', {
       signal: 'SIGKILL',
+      correlationId,
+      workerPid: child.pid,
+      dumpPid,
+      dumpStateAfterKill: dumpState,
       bytesRead: chunk.bytes,
       status: before.status,
       attempt: before.attempt,
@@ -114,7 +139,26 @@ export async function runCrashDrill({
     // Do not backdate the heartbeat or force the message visible. Wait until
     // the real timestamps have crossed the deliberately short test windows.
     await sleep(Math.max(0, before.heartbeatAt.getTime() + STALE_MS + 20 - Date.now()));
-    assert.equal(await recoverStaleJobs(deps.prisma, STALE_MS, deps.log), 1);
+    // The real loop, not a direct call: the worker's scanner notices the stale
+    // job on its own interval.
+    const scanner = startStaleJobScanner({
+      prisma: deps.prisma,
+      staleAfterMs: STALE_MS,
+      intervalMs: 50,
+      log: deps.log,
+    });
+    let recoveredByScanner = false;
+    try {
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline && !recoveredByScanner) {
+        recoveredByScanner = (await job()).status === 'QUEUED';
+        if (!recoveredByScanner) await sleep(25);
+      }
+    } finally {
+      scanner.stop();
+      await scanner.done;
+    }
+    assert.ok(recoveredByScanner, 'the production scanner re-queued the job');
     const recovered = await job();
     assert.equal(recovered.status, 'QUEUED');
     assert.equal(recovered.attempt, 1);
@@ -124,7 +168,10 @@ export async function runCrashDrill({
     assert.equal(lost[0]?.action, 'BACKUP_WORKER_LOST');
     assert.equal(lost[0]?.actorType, 'SYSTEM');
     assert.deepEqual(lost[0]?.metadata, { attempt: 1, exhausted: false });
-    assert.equal(await recoverStaleJobs(deps.prisma, STALE_MS, deps.log), 0);
+    assert.equal(
+      await runStaleScannerPass({ prisma: deps.prisma, staleAfterMs: STALE_MS, log: deps.log }),
+      0,
+    );
     trace('stale-recovered', {
       status: recovered.status,
       attempt: recovered.attempt,
